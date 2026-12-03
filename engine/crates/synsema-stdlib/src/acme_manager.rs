@@ -843,15 +843,20 @@ impl rustls::server::ResolvesServerCert for ManagedResolver {
     }
 }
 
-/// La config TLS del servidor con certificados administrados (ALPN h2/http1.1 + el del reto).
+/// La config TLS del servidor con certificados administrados (ALPN h2/http1.1).
 pub fn managed_server_config(mgr: Arc<CertManager>) -> Result<Arc<rustls::ServerConfig>, String> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut cfg = rustls::ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("TLS config error: {}", e))?
+    let mut cfg = crate::tls_policy::server_builder()?
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(ManagedResolver(mgr)));
-    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec(), ACME_TLS_ALPN.to_vec()];
+    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(Arc::new(cfg))
+}
+
+pub(crate) fn managed_challenge_config(mgr: Arc<CertManager>) -> Result<Arc<rustls::ServerConfig>, String> {
+    let mut cfg = crate::tls_policy::acme_challenge_builder()?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(ManagedResolver(mgr)));
+    cfg.alpn_protocols = vec![ACME_TLS_ALPN.to_vec()];
     Ok(Arc::new(cfg))
 }
 

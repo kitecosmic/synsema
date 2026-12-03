@@ -332,6 +332,8 @@ impl DatabaseManager {
     /// SQLite (camino actual, sin cambios). Devuelve la key usada como identificador
     /// (canon_url para los remotos; ruta/`:memory:` para SQLite).
     pub fn open(&mut self, target: &str, mode: &str) -> Result<String, String> {
+        #[cfg(feature = "post-quantum")]
+        crate::tls_policy::install_legacy_default();
         // Ronda 4 (revisión, B6): la URL de un servidor llega al driver con el esquema en minúscula y
         // sin espacios adelante — lo mismo que ve el gate (`is_db_url`/`canon_url`); si no,
         // `"POSTGRES://…"` pasaba el gate como URL y el driver lo leía como `clave=valor`.

@@ -80,6 +80,8 @@ pub mod hostcap;
 pub mod http_common;
 #[cfg(feature = "native")]
 pub mod http;
+#[cfg(feature = "native")]
+mod tls_policy;
 #[cfg(not(feature = "native"))]
 #[path = "http_stub.rs"]
 pub mod http;

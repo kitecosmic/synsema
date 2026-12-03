@@ -2687,7 +2687,11 @@ enum TlsMode {
     Swap(SharedServerConfig),
     /// v0.6.42 — certificados administrados (`acme_manager`): el handshake se acepta en dos
     /// pasos para poder emitir bajo demanda el certificado del SNI antes de completarlo.
-    Managed(Arc<crate::acme_manager::CertManager>, Arc<rustls::ServerConfig>),
+    Managed {
+        manager: Arc<crate::acme_manager::CertManager>,
+        app: Arc<rustls::ServerConfig>,
+        acme_challenge: Arc<rustls::ServerConfig>,
+    },
 }
 
 /// Loop de accept async. Bloquea para siempre (arma su propio runtime tokio).
@@ -2707,14 +2711,14 @@ pub fn serve_forever_tls_auto(rt: Arc<ServeRuntime>, listener: TcpListener, conf
 
 /// v0.6.42 — HTTPS con certificados administrados (uno por nombre, wildcard, bajo demanda).
 pub fn serve_forever_tls_managed(rt: Arc<ServeRuntime>, listener: TcpListener, mgr: Arc<crate::acme_manager::CertManager>) {
-    let cfg = match crate::acme_manager::managed_server_config(mgr.clone()) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("ACME: {}", e);
-            return;
-        }
-    };
-    run_async(rt, listener, TlsMode::Managed(mgr, cfg));
+    let config = crate::acme_manager::managed_server_config(mgr.clone()).and_then(|app| {
+        let acme_challenge = crate::acme_manager::managed_challenge_config(mgr.clone())?;
+        Ok(TlsMode::Managed { manager: mgr, app, acme_challenge })
+    });
+    match config {
+        Ok(config) => run_async(rt, listener, config),
+        Err(e) => eprintln!("ACME: {e}"),
+    }
 }
 
 /// Knobs del servidor que el runtime reconoce — del ENTORNO DEL PROCESO (export /
@@ -2724,6 +2728,8 @@ pub fn serve_forever_tls_managed(rt: Arc<ServeRuntime>, listener: TcpListener, m
 /// la cruza con el `.env.example` de `init` — sumar un knob acá sin documentarlo en el
 /// template rompe el build a propósito.
 pub const SERVE_ENV_VARS: &[&str] = &[
+    "SYNSEMA_TLS_KX",
+    "SYNSEMA_TLS_LOG_NEGOTIATION",
     "SYNSEMA_SERVE_WORKERS",
     // v0.6.42 — hilos extra del pool mientras otros handlers esperan I/O.
     "SYNSEMA_SERVE_MAX_WAITING",
@@ -3321,6 +3327,7 @@ async fn serve_conn(
         TlsMode::Fixed(cfg) => {
             let acceptor = tokio_rustls::TlsAcceptor::from(cfg);
             if let Ok(stream) = acceptor.accept(tcp).await {
+                crate::tls_policy::report_negotiated("HTTPS server", stream.get_ref().1);
                 let io = TokioIo::new(stream);
                 let _ = watcher.watch(builder.serve_connection_with_upgrades(io, svc)).await;
             }
@@ -3332,11 +3339,12 @@ async fn serve_conn(
             };
             let acceptor = tokio_rustls::TlsAcceptor::from(cfg);
             if let Ok(stream) = acceptor.accept(tcp).await {
+                crate::tls_policy::report_negotiated("HTTPS server", stream.get_ref().1);
                 let io = TokioIo::new(stream);
                 let _ = watcher.watch(builder.serve_connection_with_upgrades(io, svc)).await;
             }
         }
-        TlsMode::Managed(mgr, cfg) => {
+        TlsMode::Managed { manager: mgr, app, acme_challenge } => {
             let start = match tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), tcp).await {
                 Ok(s) => s,
                 Err(_) => return,
@@ -3368,7 +3376,7 @@ async fn serve_conn(
                     }
                 }
             }
-            let stream = match start.into_stream(cfg).await {
+            let stream = match start.into_stream(if challenge { acme_challenge } else { app }).await {
                 Ok(s) => s,
                 Err(_) => return,
             };
@@ -3376,6 +3384,7 @@ async fn serve_conn(
             if challenge {
                 return;
             }
+            crate::tls_policy::report_negotiated("HTTPS server", stream.get_ref().1);
             let io = TokioIo::new(stream);
             let _ = watcher.watch(builder.serve_connection_with_upgrades(io, svc)).await;
         }
@@ -5172,10 +5181,7 @@ pub fn build_tls_config(cert_path: &str, key_path: &str) -> Result<Arc<rustls::S
     let key = rustls_pemfile::private_key(&mut key_rd)
         .map_err(|e| format!("invalid TLS key {}: {}", key_path, e))?
         .ok_or_else(|| format!("no private key found in {}", key_path))?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = rustls::ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("TLS config error: {}", e))?
+    let config = crate::tls_policy::server_builder()?
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| format!("TLS cert/key mismatch: {}", e))?;
@@ -5192,10 +5198,7 @@ pub fn build_tls_config(cert_path: &str, key_path: &str) -> Result<Arc<rustls::S
 pub fn build_tls_config_from_der(cert_der: Vec<u8>, key_pkcs8_der: Vec<u8>) -> Result<Arc<rustls::ServerConfig>, String> {
     let certs = vec![rustls::pki_types::CertificateDer::from(cert_der)];
     let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(key_pkcs8_der));
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut config = rustls::ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("TLS config error: {}", e))?
+    let mut config = crate::tls_policy::server_builder()?
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| format!("TLS cert/key mismatch: {}", e))?;
@@ -5271,10 +5274,7 @@ pub fn build_tls_config_sni(
         }
     }
     let resolver = std::sync::Arc::new(SniResolver { default, by_name, wildcards });
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = rustls::ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("TLS config error: {}", e))?
+    let config = crate::tls_policy::server_builder()?
         .with_no_client_auth()
         .with_cert_resolver(resolver);
     let mut config = config;

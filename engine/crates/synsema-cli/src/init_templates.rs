@@ -270,6 +270,12 @@ pub const ENV_EXAMPLE: &str = r#"# Config del proyecto — Synsema auto-carga el
 # cola. Los extra se retiran apenas se vacia la cola. 0 = sin hilos extra (default 256):
 # SYNSEMA_SERVE_MAX_WAITING=256
 
+# TLS del host. Con el binario compilado con post-quantum, prefer-hybrid intenta
+# X25519MLKEM768 y require-hybrid exige ese grupo y TLS 1.3. Exportar en el
+# entorno del proceso. El default classic conserva la compatibilidad.
+# SYNSEMA_TLS_KX=classic
+# SYNSEMA_TLS_LOG_NEGOTIATION=0
+
 # Hilos de `matmul` (default: los nucleos de la maquina; bajo `serve`, nucleos / workers;
 # en `parallel_map` cada worker usa su parte). Los hilos no cambian los bits del resultado
 # en x86-64 con AVX2+FMA o AVX-512. Vale tambien fuera de `serve` (run, test, cron):

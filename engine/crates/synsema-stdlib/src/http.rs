@@ -204,9 +204,10 @@ fn identity_applies_to(host: &str, scopes: &[String]) -> bool {
 /// cualquiera que pida cert de cliente no debería poder cosechar la identidad sólo
 /// por pedirla. Sin `hosts` el alcance son los hosts que `require net` ya permite.
 fn tls_client_config(host: &str, verifier: Option<Arc<dyn rustls::client::danger::ServerCertVerifier>>, client_auth: bool) -> Result<rustls::ClientConfig, String> {
+    let builder = crate::tls_policy::client_builder()?;
     let builder = match verifier {
-        Some(v) => rustls::ClientConfig::builder().dangerous().with_custom_certificate_verifier(v),
-        None => rustls::ClientConfig::builder().with_root_certificates(root_cert_store()?),
+        Some(v) => builder.dangerous().with_custom_certificate_verifier(v),
+        None => builder.with_root_certificates(root_cert_store()?),
     };
     // Un hilo sin corrida no tiene identidad que presentar (cerrado por defecto).
     let Some(tls) = synsema_core::run_scope::current().map(|r| r.ext::<ClientTls>()) else {
@@ -600,6 +601,7 @@ fn connect_and_send(
             _ => None,
         };
         stream.write_all(&req_bytes).map_err(|e| e.to_string())?;
+        crate::tls_policy::report_negotiated("HTTPS client", &stream.conn);
         Ok((Box::new(stream), info))
     } else {
         let mut stream = tcp;
@@ -1194,6 +1196,8 @@ impl ChunkDecoder {
 }
 
 pub fn register_http_builtins(interp: &Interpreter, caps: Rc<RefCell<CapabilitySet>>) {
+    #[cfg(feature = "post-quantum")]
+    crate::tls_policy::install_legacy_default();
     // T5 — mtls_identity(cert_path, key_path) → true. Declara la identidad de
     // cliente TLS de ESTE proceso: a partir de acá, todo `https://` presenta ese
     // certificado en el handshake (mallas de servicios, APIs bancarias, SPIFFE).

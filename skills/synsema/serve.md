@@ -1550,6 +1550,8 @@ in front for: TLS, auto-HTTPS (ACME), virtual hosts, reverse proxy, HTTP/2.
 
 ### TLS / HTTPS
 
+**Hybrid TLS (build feature `post-quantum`).** Set the host process environment variable `SYNSEMA_TLS_KX` to `prefer-hybrid` to prefer `X25519MLKEM768` with classical fallback, or `require-hybrid` to require that group and TLS 1.3. The default is `classic`. This policy applies to Synsema's HTTPS listeners and outbound HTTPS/WSS. Use `SYNSEMA_TLS_LOG_NEGOTIATION=1` to report the negotiated TLS version and group to stderr. Certificate validation follows the existing authentication rules. The separate ACME TLS-ALPN-01 challenge handshake uses its own policy and serves no HTTP.
+
 ```
 require serve(443)
 require file.read("./cert.pem")             -- v0.6.45+: the program reads both files
