@@ -641,7 +641,7 @@ pub struct ServeOverrides {
     pub attested: bool,
     /// v0.6.46 (E6-h) — `--auditor` (o `SYNSEMA_AUDITOR_KEY`): la pública X25519 del auditor. Cada
     /// request que corre código del programa deja un recibo sellado, escrito antes de la respuesta.
-    pub auditor: Option<[u8; 32]>,
+    pub auditor: Option<synsema_stdlib::sealed::AuditorPublicKey>,
     /// v0.6.46 (E6-h) — `--receipt <ruta|fd:N>`: adónde van los recibos (una línea por request;
     /// la ruta se abre para agregar). Sin esto, stderr.
     pub receipt: Option<String>,
@@ -4558,7 +4558,7 @@ fn make_serve_hook(
         // respuesta; una ruta `stream`/`socket` manda su body mientras corre, antes de que el recibo
         // exista: con auditor se rechaza al cargar. Firma la clave atestada bajo `--attested`, la de
         // `SYNSEMA_IDENTITY_KEY` si la hay, o una efímera del proceso (el header dice cuál).
-        if let Some(auditor) = overrides.auditor {
+        if let Some(auditor) = &overrides.auditor {
             for (label, rs) in std::iter::once(("", &routes)).chain(built_vhosts.iter().map(|v| (v.pattern.as_str(), &v.routes))) {
                 if let Some(r) = rs.iter().find(|r| r.streaming || r.socket) {
                     return Err(Control::Error(RuntimeError::new(format!(
@@ -4582,7 +4582,7 @@ fn make_serve_hook(
                 let program_sha = synsema_stdlib::attest::current_program_sha().map(|s| synsema_core::bytesutil::hex_encode(&s));
                 let config_sha = attested_identity.as_ref().map(|id| synsema_core::bytesutil::hex_encode(&id.config_sha));
                 synsema_stdlib::sealed::install_serve_receipts(
-                    auditor,
+                    auditor.clone(),
                     overrides.sealed_bytes.unwrap_or(synsema_stdlib::sealed::DEFAULT_SEALED_BYTES),
                     key,
                     program_sha,

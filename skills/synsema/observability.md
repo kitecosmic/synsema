@@ -136,6 +136,15 @@ no padding). `--out f` → private to a NEW file, stdout `{"public","private_in"
 `open receipts with: synsema receipt open <receipt.json> --key @f`; existing file or missing folder →
 `cannot create f (it must not exist): <OS error>`, exit 1.
 
+**Experimental hybrid encryption.** In a native build with `post-quantum`, run
+`synsema receipt keygen --hybrid --out auditor-v2.key` and pass its public key to
+`--auditor`. Keys with the `v2:` prefix select the X-Wing HPKE suite (ML-KEM-768
+and X25519 with HKDF-SHA256 and AES-256-GCM), and the envelope is 1120 + N + 16
+bytes. Keep the `v2:` prefix on both keys. `receipt verify --require-hybrid` and
+`receipt open --require-hybrid` reject v1. A v2 private key only opens v2 receipts.
+Use the open receipt for `run --replay` as before. This version protects the
+encrypted entries and preserves the existing run signature.
+
 **Turning it on.** `run --auditor <pub>` / `serve --auditor <pub>`, or `SYNSEMA_AUDITOR_KEY` in the environment or `.env` (flag
 wins; listed commented in `synsema init`'s `.env.example`); a `synsema build` binary reads the variable; wasm: the `auditor` option ([deploy.md](deploy.md) § WebAssembly / docs 72-wasm). `synsema test --auditor <pub> [--receipt <path>]` (v0.6.49+, reads the variable too) seals ONE
 run, so one test file (`--auditor seals one run; pass one test file (2 found)`); before v0.6.49 it
@@ -145,7 +154,7 @@ auditor key is not base64url: …`). Without
 Pre-run errors (exit 2): `--auditor: the auditor key must be an X25519 public key of 32 bytes, got N`
 (hex is not accepted: use keygen's base64url) · `--auditor: the auditor key is not base64url: …`
 (same text for a bad env var) · `--auditor: the auditor key cannot seal (a low-order X25519 point,
-such as all zeros): …` · `--receipt needs an auditor: pass --auditor <X25519 public key> or set
+such as all zeros): …` · `--receipt needs an auditor: pass --auditor <auditor public key> or set
 SYNSEMA_AUDITOR_KEY` · `--auditor and --explain are mutually exclusive (…)`.
 
 **Fixed size.** `SYNSEMA_RECEIPT_SEALED_BYTES` (host: env or `.env`; default **65536**, range 4096–16777216;

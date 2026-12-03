@@ -9,7 +9,7 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use synsema_core::sealed::SharedLog;
-use synsema_stdlib::sealed::{self as sealed, RunKey};
+use synsema_stdlib::sealed::{self as sealed, AuditorPublicKey, RunKey};
 
 /// Los knobs del recibo sellado (el anti-rot los cruza con el `.env.example` de `init`).
 #[cfg(test)]
@@ -25,7 +25,7 @@ fn knob(name: &str) -> Option<String> {
 
 /// Una corrida con auditor.
 pub struct Auditor {
-    key: [u8; 32],
+    key: AuditorPublicKey,
     dest: Option<String>,
     log: SharedLog,
     started: String,
@@ -37,7 +37,7 @@ pub struct Auditor {
 /// al azar y una de cada 4 096 empieza con `--` (el CI lo encontró: `synsema receipt keygen` daba
 /// claves que `run --auditor <clave>` rechazaba). Un flag nunca es una clave válida.
 pub fn is_flag_value(flag: &str, v: &str) -> bool {
-    !v.starts_with("--") || (flag == "--auditor" && sealed::parse_auditor_key(v).is_ok())
+    !v.starts_with("--") || (flag == "--auditor" && AuditorPublicKey::parse(v).is_ok())
 }
 
 /// `--auditor`/`--receipt` del subcomando (o los knobs). `Ok(None)` sin auditor: todo queda como
@@ -51,11 +51,11 @@ pub fn from_flags(cmd: &str, flag: Option<String>, dest: Option<String>) -> Resu
     let origin = if flag.is_some() { "--auditor" } else { "SYNSEMA_AUDITOR_KEY" };
     let Some(raw) = flag.or_else(|| knob("SYNSEMA_AUDITOR_KEY")) else {
         if dest.is_some() {
-            return Err(fail("--receipt needs an auditor: pass --auditor <X25519 public key> or set SYNSEMA_AUDITOR_KEY".to_string()));
+            return Err(fail("--receipt needs an auditor: pass --auditor <auditor public key> or set SYNSEMA_AUDITOR_KEY".to_string()));
         }
         return Ok(None);
     };
-    let key = sealed::parse_auditor_key(&raw).map_err(|e| fail(format!("{}: {}", origin, e)))?;
+    let key = AuditorPublicKey::parse(&raw).map_err(|e| fail(format!("{}: {}", origin, e)))?;
     let size = sealed::sealed_bytes_from(knob("SYNSEMA_RECEIPT_SEALED_BYTES").as_deref()).map_err(fail)?;
     if let Some(d) = &dest {
         check_dest(d).map_err(fail)?;
@@ -80,7 +80,7 @@ pub fn from_flags(cmd: &str, flag: Option<String>, dest: Option<String>) -> Resu
 
 /// v0.6.46 (E6-h): `serve --auditor`/`--receipt` (o los knobs) → la pública del auditor y el tamaño
 /// del sobre. La clave que firma la elige el runtime (la atestada, la de identidad o una efímera).
-pub fn serve_from_flags(flag: Option<String>, dest: &Option<String>) -> Result<Option<([u8; 32], usize)>, ExitCode> {
+pub fn serve_from_flags(flag: Option<String>, dest: &Option<String>) -> Result<Option<(AuditorPublicKey, usize)>, ExitCode> {
     let fail = |msg: String| -> ExitCode {
         eprintln!("synsema serve: {}", msg);
         ExitCode::from(2)
@@ -89,11 +89,11 @@ pub fn serve_from_flags(flag: Option<String>, dest: &Option<String>) -> Result<O
     let origin = if flag.is_some() { "--auditor" } else { "SYNSEMA_AUDITOR_KEY" };
     let Some(raw) = flag.or_else(|| knob("SYNSEMA_AUDITOR_KEY")) else {
         if dest.is_some() {
-            return Err(fail("--receipt needs an auditor: pass --auditor <X25519 public key> or set SYNSEMA_AUDITOR_KEY".to_string()));
+            return Err(fail("--receipt needs an auditor: pass --auditor <auditor public key> or set SYNSEMA_AUDITOR_KEY".to_string()));
         }
         return Ok(None);
     };
-    let key = sealed::parse_auditor_key(&raw).map_err(|e| fail(format!("{}: {}", origin, e)))?;
+    let key = AuditorPublicKey::parse(&raw).map_err(|e| fail(format!("{}: {}", origin, e)))?;
     let size = sealed::sealed_bytes_from(knob("SYNSEMA_RECEIPT_SEALED_BYTES").as_deref()).map_err(fail)?;
     if let Some(d) = dest {
         check_dest(d).map_err(fail)?;
@@ -160,7 +160,7 @@ impl Auditor {
         log.close();
         sealed::build_receipt(
             &log,
-            &sealed::ReceiptContext { auditor: self.key, key: &self.run_key, program_sha, config_sha, trusted: trusted_shas(), started: Some(self.started.clone()), modules: synsema_stdlib::attest::current_modules()? },
+            &sealed::ReceiptContext { auditor: &self.key, key: &self.run_key, program_sha, config_sha, trusted: trusted_shas(), started: Some(self.started.clone()), modules: synsema_stdlib::attest::current_modules()? },
         )
     }
 
@@ -204,20 +204,49 @@ impl Auditor {
 
 /// `synsema receipt open <recibo> --key <privada>` / `verify <recibo>` / `keygen`.
 pub fn cmd_receipt(args: &[String]) -> ExitCode {
-    const USAGE: &str = "usage: synsema receipt open <receipt.json> --key <auditor private key | @file> [--line N]\n       synsema receipt verify <receipt.json>\n       synsema receipt keygen [--out <private key file>]";
+    const USAGE: &str = "usage: synsema receipt open <receipt.json> --key <auditor private key | @file> [--line N] [--require-hybrid]\n       synsema receipt verify <receipt.json> [--require-hybrid]\n       synsema receipt keygen [--hybrid] [--out <private key file>]";
     let sub = args.get(2).map(String::as_str);
     match sub {
         Some("keygen") => {
-            let (sk, pk) = sealed::generate_keypair();
+            let mut hybrid = false;
+            let mut file = None;
+            let mut flags = args[3..].iter().map(String::as_str);
+            while let Some(flag) = flags.next() {
+                match flag {
+                    "--hybrid" if !hybrid => hybrid = true,
+                    "--out" if file.is_none() => {
+                        let Some(path) = flags.next().filter(|path| !path.starts_with("--")) else {
+                            eprintln!("{}", USAGE);
+                            return ExitCode::from(2);
+                        };
+                        file = Some(path);
+                    }
+                    _ => {
+                        eprintln!("{}", USAGE);
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            let (sk, pk) = if hybrid {
+                match sealed::generate_hybrid_keypair() {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        eprintln!("synsema receipt keygen: {error}");
+                        return ExitCode::from(1);
+                    }
+                }
+            } else {
+                sealed::generate_keypair()
+            };
             // Ronda 1 (E6-B8): con `--out`, la privada va a un archivo nuevo que sólo lee el dueño
             // (0600 en Unix) y por stdout sale sólo la pública. Sin `--out`, como antes (redirigida,
             // queda con la umask).
-            match (args.get(3).map(String::as_str), args.get(4)) {
-                (None, _) => {
+            match file {
+                None => {
                     println!("{}", serde_json::json!({"private": sk, "public": pk}));
                     ExitCode::SUCCESS
                 }
-                (Some("--out"), Some(file)) if args.len() == 5 => {
+                Some(file) => {
                     let mut o = std::fs::OpenOptions::new();
                     o.write(true).create_new(true);
                     #[cfg(unix)]
@@ -234,19 +263,17 @@ pub fn cmd_receipt(args: &[String]) -> ExitCode {
                         }
                     }
                 }
-                _ => {
-                    eprintln!("{}", USAGE);
-                    ExitCode::from(2)
-                }
             }
         }
         Some(op @ ("open" | "verify")) => {
             let mut path: Option<&str> = None;
             let mut key: Option<String> = None;
             let mut line: Option<usize> = None;
+            let mut require_hybrid = false;
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
+                    "--require-hybrid" => require_hybrid = true,
                     "--key" => {
                         key = args.get(i + 1).cloned();
                         i += 1;
@@ -269,6 +296,7 @@ pub fn cmd_receipt(args: &[String]) -> ExitCode {
                 }
                 i += 1;
             }
+            let verify = if require_hybrid { sealed::verify_hybrid_receipt } else { sealed::verify_receipt };
             let Some(path) = path else {
                 eprintln!("{}", USAGE);
                 return ExitCode::from(2);
@@ -325,7 +353,7 @@ pub fn cmd_receipt(args: &[String]) -> ExitCode {
             if op == "verify" && receipts.len() + broken.len() > 1 {
                 let mut bad: Vec<(usize, String)> = receipts
                     .iter()
-                    .filter_map(|(n, r)| sealed::verify_receipt(r).err().map(|e| (*n, e)))
+                    .filter_map(|(n, r)| verify(r).err().map(|e| (*n, e)))
                     .collect();
                 bad.extend(broken.iter().map(|n| (*n, "the line names a sealed receipt but is not one (cut or changed)".to_string())));
                 bad.sort();
@@ -354,7 +382,7 @@ pub fn cmd_receipt(args: &[String]) -> ExitCode {
                 None => receipts.remove(0).1,
             };
             let out = if op == "verify" {
-                sealed::verify_receipt(&receipt).map(|h| serde_json::json!({"ok": true, "header": h}))
+                verify(&receipt).map(|h| serde_json::json!({"ok": true, "header": h}))
             } else {
                 let Some(k) = key else {
                     eprintln!("synsema receipt open: --key <auditor private key> is required");
@@ -370,9 +398,7 @@ pub fn cmd_receipt(args: &[String]) -> ExitCode {
                     },
                     None => k,
                 };
-                synsema_core::bytesutil::b64url_decode(k.trim())
-                    .map_err(|e| format!("--key is not base64url: {}", e))
-                    .and_then(|sk| sealed::open_receipt(&receipt, &sk))
+                sealed::open_receipt_with_key(&receipt, &k, require_hybrid)
             };
             match out {
                 Ok(v) => {

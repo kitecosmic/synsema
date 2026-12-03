@@ -85,7 +85,7 @@ fn e6_serve_receipt_per_request() {
 
     // Una ruta `stream` manda su body mientras corre: con auditor no carga.
     let (tx, rx) = std::sync::mpsc::channel();
-    let ov = ServeOverrides { port: Some(free_port()), auditor: Some(auditor), ..Default::default() };
+    let ov = ServeOverrides { port: Some(free_port()), auditor: Some(auditor.into()), ..Default::default() };
     thread::spawn(move || {
         let r = run_serve_program_with_overrides(STREAM, "e6_stream.syn", false, ov);
         let _ = tx.send((r.success, r.errors.join(" | ")));
@@ -96,7 +96,7 @@ fn e6_serve_receipt_per_request() {
     let port = free_port();
     let ov = ServeOverrides {
         port: Some(port),
-        auditor: Some(auditor),
+        auditor: Some(auditor.into()),
         receipt: Some(dest.to_string_lossy().into_owned()),
         sealed_bytes: Some(8192),
         ..Default::default()

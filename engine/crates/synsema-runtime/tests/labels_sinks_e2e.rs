@@ -114,7 +114,7 @@ fn effectful_builtins_refuse_private_values_and_private_control_flow() {
     let receipts = dir.join("receipts.jsonl");
     let ov = ServeOverrides {
         port: Some(port),
-        auditor: Some(synsema_stdlib::sealed::parse_auditor_key(&pk).unwrap()),
+        auditor: Some(synsema_stdlib::sealed::AuditorPublicKey::parse(&pk).unwrap()),
         receipt: Some(receipts.to_string_lossy().into_owned()),
         ..Default::default()
     };

@@ -534,7 +534,7 @@ document_verify(signed, did)                           -- {verified: true, ...} 
 let r be receipt({"sign": k, "verification_method": vm, "result": answer})   -- what this unit did, signed
 ```
 
-**Sealed receipts for an auditor** (v0.6.46+, CLI flags, not a builtin): `--auditor <X25519 public key>` / `SYNSEMA_AUDITOR_KEY`, `synsema receipt keygen|verify|open`, `synsema run --replay` — with `--labels`, `reveal`/`sign`/wallet ops in a private branch run and go into a fixed-size envelope only the auditor opens. Everything in [observability.md](observability.md) § Sealed receipts.
+**Sealed receipts for an auditor** (v0.6.46+, CLI flags): `--auditor <auditor public key>` / `SYNSEMA_AUDITOR_KEY`, `synsema receipt keygen|verify|open`, `synsema run --replay`. With `--labels`, `reveal`/`sign`/wallet ops in a private branch run and go into a fixed-size envelope only the auditor opens. A native build with `post-quantum` also supports experimental hybrid encryption through `receipt keygen --hybrid`. See [observability.md](observability.md) § Sealed receipts.
 
 ### Lineage — a result you can prove (v0.6.29+)
 The **engine** (not your program) records every piece of data the program reads from outside, in order. You cannot add, edit or drop an entry.
