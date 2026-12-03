@@ -145,6 +145,7 @@ pub const LABEL_PURE_BUILTINS: &[&str] = &[
     "canonical_json", "captoken_mint", "captoken_verify", "capture", "cbrt", "ceil", "clamp", "complex", "conj",
     "constant_time_eq", "contains", "cos", "cosh", "csv_encode", "csv_parse", "decimal", "decode", "degrees",
     "det", "dot", "ecdh_keypair", "ecdh_public", "ecdh_shared_secret", "ecdsa_p256_verify", "ed25519_verify", "eig",
+    "ml_kem_768_decapsulate", "ml_dsa_65_verify",
     "eip191_digest", "eip712_digest", "ends_with", "enumerate", "erf", "erfc", "eth_address", "exp", "eye",
     "factorial", "fail", "flatten", "float", "floor", "fmt", "full", "gamma", "gaussian_noise", "gcd",
     "groth16_verify", "hash", "hash160", "histogram", "hkdf_sha256", "hmac_sha256", "http_signature_verify", "hypot",
