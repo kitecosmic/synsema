@@ -203,8 +203,12 @@ fn identity_applies_to(host: &str, scopes: &[String]) -> bool {
 /// "yo soy este agente". Por eso el alcance es por host y no global — un servidor
 /// cualquiera que pida cert de cliente no debería poder cosechar la identidad sólo
 /// por pedirla. Sin `hosts` el alcance son los hosts que `require net` ya permite.
-fn tls_client_config(host: &str, verifier: Option<Arc<dyn rustls::client::danger::ServerCertVerifier>>, client_auth: bool) -> Result<rustls::ClientConfig, String> {
-    let builder = crate::tls_policy::client_builder()?;
+fn tls_client_config(
+    builder: rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier>,
+    host: &str,
+    verifier: Option<Arc<dyn rustls::client::danger::ServerCertVerifier>>,
+    client_auth: bool,
+) -> Result<rustls::ClientConfig, String> {
     let builder = match verifier {
         Some(v) => builder.dangerous().with_custom_certificate_verifier(v),
         None => builder.with_root_certificates(root_cert_store()?),
@@ -268,7 +272,7 @@ fn load_client_key(path: &str, file: std::fs::File) -> Result<rustls::pki_types:
 /// raíces del SO y el nombre del host por una igualdad exacta: la SubjectPublicKeyInfo del
 /// certificado hoja presentado tiene que ser, byte a byte, la fijada. No apaga nada más: la firma
 /// del handshake (TLS 1.2/1.3) la sigue verificando rustls con esa misma clave, con los algoritmos
-/// del proveedor por defecto. Es lo que necesita un cliente de `serve --attested`, cuyo
+/// del proveedor de la conexión. Es lo que necesita un cliente de `serve --attested`, cuyo
 /// certificado es autofirmado con la clave atestada (`public_key_hex`).
 #[derive(Debug)]
 pub(crate) struct PinnedSpki {
@@ -277,8 +281,8 @@ pub(crate) struct PinnedSpki {
 }
 
 impl PinnedSpki {
-    pub(crate) fn new(spki: &[u8]) -> PinnedSpki {
-        PinnedSpki { spki: spki.to_vec(), algs: rustls::crypto::ring::default_provider().signature_verification_algorithms }
+    pub(crate) fn new(spki: &[u8], algs: rustls::crypto::WebPkiSupportedAlgorithms) -> PinnedSpki {
+        PinnedSpki { spki: spki.to_vec(), algs }
     }
 }
 
@@ -334,8 +338,8 @@ pub(crate) struct RecordingSpki {
 }
 
 impl RecordingSpki {
-    pub(crate) fn new() -> RecordingSpki {
-        RecordingSpki { seen: std::sync::Mutex::new(None), algs: rustls::crypto::ring::default_provider().signature_verification_algorithms }
+    pub(crate) fn new(algs: rustls::crypto::WebPkiSupportedAlgorithms) -> RecordingSpki {
+        RecordingSpki { seen: std::sync::Mutex::new(None), algs }
     }
     pub(crate) fn seen(&self) -> Option<Vec<u8>> {
         self.seen.lock().ok()?.clone()
@@ -578,15 +582,17 @@ fn connect_and_send(
         // Con identidad mTLS declarada (`mtls_identity`), el handshake presenta el
         // certificado del workload; sin ella, exactamente como antes.
         use crate::http_common::TlsCheck;
-        let recorder = matches!(tls, Some(TlsCheck::Attested(_))).then(|| Arc::new(RecordingSpki::new()));
+        let builder = crate::tls_policy::client_builder()?;
+        let sig_algs = builder.crypto_provider().signature_verification_algorithms;
+        let recorder = matches!(tls, Some(TlsCheck::Attested(_))).then(|| Arc::new(RecordingSpki::new(sig_algs)));
         let verifier: Option<Arc<dyn rustls::client::danger::ServerCertVerifier>> = match (tls, &recorder) {
-            (Some(TlsCheck::Pin(pin)), _) => Some(Arc::new(PinnedSpki::new(pin))),
+            (Some(TlsCheck::Pin(pin)), _) => Some(Arc::new(PinnedSpki::new(pin, sig_algs))),
             (Some(TlsCheck::Attested(_)), Some(r)) => Some(r.clone()),
             _ => None,
         };
         // T9: con `attested` el servidor todavía no se verificó durante el handshake: no se le
         // presenta la identidad mTLS del workload (TLS 1.3 la manda antes de poder atestar nada).
-        let config = tls_client_config(&host, verifier, !matches!(tls, Some(TlsCheck::Attested(_))))?;
+        let config = tls_client_config(builder, &host, verifier, !matches!(tls, Some(TlsCheck::Attested(_))))?;
         let server_name: rustls::pki_types::ServerName<'static> = host
             .as_str()
             .try_into()
@@ -1914,8 +1920,10 @@ mod tests {
         *a.ext::<ClientTls>().identity.lock().unwrap() = Some((vec![cert.der().clone()], der));
         let presents = |run: Option<&Arc<RunScope>>| {
             let _e = run.map(|r| r.enter());
-            let v: Arc<dyn rustls::client::danger::ServerCertVerifier> = Arc::new(PinnedSpki::new(&[0]));
-            tls_client_config("api.example", Some(v), true).unwrap().client_auth_cert_resolver.has_certs()
+            let builder = crate::tls_policy::client_builder().unwrap();
+            let algs = builder.crypto_provider().signature_verification_algorithms;
+            let v: Arc<dyn rustls::client::danger::ServerCertVerifier> = Arc::new(PinnedSpki::new(&[0], algs));
+            tls_client_config(builder, "api.example", Some(v), true).unwrap().client_auth_cert_resolver.has_certs()
         };
         assert!(presents(Some(&a)), "la corrida que la declaró la presenta");
         assert!(!presents(Some(&b)), "otra corrida del proceso no");

@@ -845,7 +845,7 @@ impl rustls::server::ResolvesServerCert for ManagedResolver {
 
 /// La config TLS del servidor con certificados administrados (ALPN h2/http1.1).
 pub fn managed_server_config(mgr: Arc<CertManager>) -> Result<Arc<rustls::ServerConfig>, String> {
-    let mut cfg = crate::tls_policy::server_builder()?
+    let mut cfg = crate::tls_policy::managed_server_builder()?
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(ManagedResolver(mgr)));
     cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];

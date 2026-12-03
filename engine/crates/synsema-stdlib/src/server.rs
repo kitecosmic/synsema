@@ -2729,6 +2729,7 @@ pub fn serve_forever_tls_managed(rt: Arc<ServeRuntime>, listener: TcpListener, m
 /// template rompe el build a propósito.
 pub const SERVE_ENV_VARS: &[&str] = &[
     "SYNSEMA_TLS_KX",
+    "SYNSEMA_TLS_AUTH",
     "SYNSEMA_TLS_LOG_NEGOTIATION",
     "SYNSEMA_SERVE_WORKERS",
     // v0.6.42 — hilos extra del pool mientras otros handlers esperan I/O.
@@ -5181,6 +5182,7 @@ pub fn build_tls_config(cert_path: &str, key_path: &str) -> Result<Arc<rustls::S
     let key = rustls_pemfile::private_key(&mut key_rd)
         .map_err(|e| format!("invalid TLS key {}: {}", key_path, e))?
         .ok_or_else(|| format!("no private key found in {}", key_path))?;
+    crate::tls_policy::check_server_certificate_chain(&certs)?;
     let config = crate::tls_policy::server_builder()?
         .with_no_client_auth()
         .with_single_cert(certs, key)
@@ -5197,6 +5199,7 @@ pub fn build_tls_config(cert_path: &str, key_path: &str) -> Result<Arc<rustls::S
 /// jamás toca el disco. Mismos defaults que `build_tls_config` (TLS 1.2+, ALPN h2/http1.1).
 pub fn build_tls_config_from_der(cert_der: Vec<u8>, key_pkcs8_der: Vec<u8>) -> Result<Arc<rustls::ServerConfig>, String> {
     let certs = vec![rustls::pki_types::CertificateDer::from(cert_der)];
+    crate::tls_policy::check_server_certificate_chain(&certs)?;
     let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(key_pkcs8_der));
     let mut config = crate::tls_policy::server_builder()?
         .with_no_client_auth()
@@ -5207,7 +5210,7 @@ pub fn build_tls_config_from_der(cert_der: Vec<u8>, key_pkcs8_der: Vec<u8>) -> R
 }
 
 /// Carga un par cert(cadena)+key PEM en un `CertifiedKey` de rustls (para SNI por-host).
-fn load_certified_key(cert_path: &str, key_path: &str) -> Result<rustls::sign::CertifiedKey, String> {
+fn load_certified_key(cert_path: &str, key_path: &str, provider: &rustls::crypto::CryptoProvider) -> Result<rustls::sign::CertifiedKey, String> {
     let cert_file =
         File::open(cert_path).map_err(|e| format!("could not read TLS cert {}: {}", cert_path, e))?;
     let certs: Vec<rustls::pki_types::CertificateDer<'static>> =
@@ -5222,9 +5225,9 @@ fn load_certified_key(cert_path: &str, key_path: &str) -> Result<rustls::sign::C
     let key = rustls_pemfile::private_key(&mut BufReader::new(key_file))
         .map_err(|e| format!("invalid TLS key {}: {}", key_path, e))?
         .ok_or_else(|| format!("no private key found in {}", key_path))?;
-    let signing_key = rustls::crypto::ring::sign::any_supported_type(&key)
-        .map_err(|e| format!("unsupported TLS key in {}: {}", key_path, e))?;
-    Ok(rustls::sign::CertifiedKey::new(certs, signing_key))
+    crate::tls_policy::check_server_certificate_chain(&certs)?;
+    rustls::sign::CertifiedKey::from_der(certs, key, provider)
+        .map_err(|e| format!("invalid TLS certificate/key in {}: {}", key_path, e))
 }
 
 /// Resolver SNI (vhost): elige el cert por server name del handshake; cae al default.
@@ -5262,11 +5265,13 @@ pub fn build_tls_config_sni(
     default_key: &str,
     hosts: Vec<(String, String, String)>,
 ) -> Result<Arc<rustls::ServerConfig>, String> {
-    let default = std::sync::Arc::new(load_certified_key(default_cert, default_key)?);
+    let builder = crate::tls_policy::server_builder()?;
+    let provider = builder.crypto_provider();
+    let default = std::sync::Arc::new(load_certified_key(default_cert, default_key, provider)?);
     let mut by_name: HashMap<String, std::sync::Arc<rustls::sign::CertifiedKey>> = HashMap::new();
     let mut wildcards: Vec<(String, std::sync::Arc<rustls::sign::CertifiedKey>)> = Vec::new();
     for (pattern, cert, key) in hosts {
-        let ck = std::sync::Arc::new(load_certified_key(&cert, &key)?);
+        let ck = std::sync::Arc::new(load_certified_key(&cert, &key, provider)?);
         if let Some(suffix) = pattern.strip_prefix("*.") {
             wildcards.push((format!(".{}", suffix.to_ascii_lowercase()), ck));
         } else {
@@ -5274,7 +5279,7 @@ pub fn build_tls_config_sni(
         }
     }
     let resolver = std::sync::Arc::new(SniResolver { default, by_name, wildcards });
-    let config = crate::tls_policy::server_builder()?
+    let config = builder
         .with_no_client_auth()
         .with_cert_resolver(resolver);
     let mut config = config;

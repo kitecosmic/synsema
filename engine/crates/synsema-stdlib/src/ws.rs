@@ -700,12 +700,13 @@ fn establish(
         // T9: con `attested`, el handshake registra la SPKI y el identity se verifica por esta
         // misma conexión ANTES del upgrade.
         use crate::http_common::TlsCheck;
-        let recorder = matches!(dial.tls_check, Some(TlsCheck::Attested(_))).then(|| Arc::new(crate::http::RecordingSpki::new()));
         let builder = crate::tls_policy::client_builder().map_err(|e| err(format!("ws_connect: {e}")))?;
+        let sig_algs = builder.crypto_provider().signature_verification_algorithms;
+        let recorder = matches!(dial.tls_check, Some(TlsCheck::Attested(_))).then(|| Arc::new(crate::http::RecordingSpki::new(sig_algs)));
         let config = match (&dial.tls_check, &recorder) {
             (Some(TlsCheck::Pin(pin)), _) => builder
                 .dangerous()
-                .with_custom_certificate_verifier(Arc::new(crate::http::PinnedSpki::new(pin)))
+                .with_custom_certificate_verifier(Arc::new(crate::http::PinnedSpki::new(pin, sig_algs)))
                 .with_no_client_auth(),
             (Some(TlsCheck::Attested(_)), Some(r)) => builder
                 .dangerous()

@@ -274,6 +274,8 @@ pub const ENV_EXAMPLE: &str = r#"# Config del proyecto — Synsema auto-carga el
 # X25519MLKEM768 y require-hybrid exige ese grupo y TLS 1.3. Exportar en el
 # entorno del proceso. El default classic conserva la compatibilidad.
 # SYNSEMA_TLS_KX=classic
+# require-ml-dsa exige TLS 1.3 hibrido y certificados ML-DSA configurados a mano.
+# SYNSEMA_TLS_AUTH=default
 # SYNSEMA_TLS_LOG_NEGOTIATION=0
 
 # Hilos de `matmul` (default: los nucleos de la maquina; bajo `serve`, nucleos / workers;

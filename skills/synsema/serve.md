@@ -1552,6 +1552,17 @@ in front for: TLS, auto-HTTPS (ACME), virtual hosts, reverse proxy, HTTP/2.
 
 **Hybrid TLS (build feature `post-quantum`).** Set the host process environment variable `SYNSEMA_TLS_KX` to `prefer-hybrid` to prefer `X25519MLKEM768` with classical fallback, or `require-hybrid` to require that group and TLS 1.3. The default is `classic`. This policy applies to Synsema's HTTPS listeners and outbound HTTPS/WSS. Use `SYNSEMA_TLS_LOG_NEGOTIATION=1` to report the negotiated TLS version and group to stderr. Certificate validation follows the existing authentication rules. The separate ACME TLS-ALPN-01 challenge handshake uses its own policy and serves no HTTP.
 
+**ML-DSA certificate authentication (experimental).** In a `post-quantum` build,
+set `SYNSEMA_TLS_AUTH=require-ml-dsa` to require TLS 1.3, `X25519MLKEM768` and
+ML-DSA signatures on the TLS handshake. Configure a private PKI with ML-DSA
+keys and certificate signatures. Load its server certificate chain and private
+key with manual TLS. For outbound HTTPS/WSS, install the trusted root or set
+`SSL_CERT_FILE` to the root PEM. With `tls_pin` the pinned public key supplies
+trust and must still verify an ML-DSA handshake signature. The strict policy
+also requires an ML-DSA key when an outbound HTTP client presents its mTLS
+identity. Use manually configured TLS for this mode. ACME issuance and the
+current P-256 attested HTTPS identity are outside this profile.
+
 ```
 require serve(443)
 require file.read("./cert.pem")             -- v0.6.45+: the program reads both files
