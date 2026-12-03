@@ -1158,6 +1158,8 @@ serve on 8080
 
 ## Auth (incoming)
 
+For delegated access and federated login, you can implement OAuth 2.0 and OpenID Connect in Synsema application code or a package. The [web auth guide](https://synsema.dev/en/0.6.x/40a-web-auth#oauth-2-0-and-openid-connect) walks through the redirect, callback, PKCE and token exchange using existing builtins.
+
 ```synsema
 serve on 8080
     auth with check_token
