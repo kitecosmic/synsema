@@ -4578,7 +4578,8 @@ fn make_serve_hook(
                         Some(seed) => synsema_stdlib::sealed::RunKey::from_identity_seed(&seed),
                         None => synsema_stdlib::sealed::RunKey::ephemeral(),
                     },
-                };
+                }.with_configured_receipt_signer(auditor)
+                    .map_err(|e| Control::Error(RuntimeError::new(format!("serve --auditor: {e}"))))?;
                 let program_sha = synsema_stdlib::attest::current_program_sha().map(|s| synsema_core::bytesutil::hex_encode(&s));
                 let config_sha = attested_identity.as_ref().map(|id| synsema_core::bytesutil::hex_encode(&id.config_sha));
                 synsema_stdlib::sealed::install_serve_receipts(

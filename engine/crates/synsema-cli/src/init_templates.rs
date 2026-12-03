@@ -357,6 +357,10 @@ pub const ENV_EXAMPLE: &str = r#"# Config del proyecto — Synsema auto-carga el
 # cuenta; el tamano de afuera no cambia nunca:
 # SYNSEMA_RECEIPT_SEALED_BYTES=65536
 
+# Firma ML-DSA opcional de recibos v2. Exportar en el entorno del proceso.
+# Crear la clave con synsema receipt signer-keygen --out receipt-signer.key.
+# SYNSEMA_RECEIPT_SIGNER_KEY_FILE=receipt-signer.key
+
 # ══ Modulos por nombre — `use "nombre"` y `synsema get` ══
 # Estas dos se leen del ENTORNO del proceso (el shell, el servicio, el contenedor), NO de este
 # archivo: ponerlas en `.env` no tiene efecto. Por ejemplo:

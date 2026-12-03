@@ -142,8 +142,18 @@ no padding). `--out f` → private to a NEW file, stdout `{"public","private_in"
 and X25519 with HKDF-SHA256 and AES-256-GCM), and the envelope is 1120 + N + 16
 bytes. Keep the `v2:` prefix on both keys. `receipt verify --require-hybrid` and
 `receipt open --require-hybrid` reject v1. A v2 private key only opens v2 receipts.
-Use the open receipt for `run --replay` as before. This version protects the
-encrypted entries and preserves the existing run signature.
+Use the open receipt for `run --replay` as before.
+
+**Optional ML-DSA receipt signature.** Generate a host signing key with
+`synsema receipt signer-keygen --out receipt-signer.key` and export
+`SYNSEMA_RECEIPT_SIGNER_KEY_FILE` with the path to that private file. A v2
+receipt adds the ML-DSA-65 signature alongside the existing run signature.
+Distribute the signer's public `mldsa65:` key through your trust configuration.
+Use `receipt verify --require-hybrid --signer <trusted-public>` or
+`receipt open --require-hybrid --signer <trusted-public>` to verify that
+specific key. Keep the signing key separate from the auditor's decryption key.
+Attested runs and servers reject this configuration until their evidence can
+bind the ML-DSA key.
 
 **Turning it on.** `run --auditor <pub>` / `serve --auditor <pub>`, or `SYNSEMA_AUDITOR_KEY` in the environment or `.env` (flag
 wins; listed commented in `synsema init`'s `.env.example`); a `synsema build` binary reads the variable; wasm: the `auditor` option ([deploy.md](deploy.md) § WebAssembly / docs 72-wasm). `synsema test --auditor <pub> [--receipt <path>]` (v0.6.49+, reads the variable too) seals ONE
