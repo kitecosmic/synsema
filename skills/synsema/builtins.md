@@ -509,6 +509,19 @@ when v == nothing
     give fail(401, "sign in failed")               -- never say why
 ```
 
+## Post-quantum cryptography
+
+Build the native CLI with `cargo build --locked --manifest-path engine/Cargo.toml -p synsema-cli --features post-quantum`. This Cargo feature controls builtin availability. The standard release binaries omit it.
+
+- `ml_kem_768_keypair()` → `{private, public}`. The private key is a secret and the public key is bytes.
+- `ml_kem_768_encapsulate(public)` → `{ciphertext, shared_secret}`. The ciphertext is bytes and the shared secret is a secret.
+- `ml_kem_768_decapsulate(private, ciphertext)` → shared secret.
+- `ml_dsa_65_keypair()` → `{private, public}` with a PKCS#8 private secret and a raw public key in bytes.
+- `ml_dsa_65_sign(private, message)` → signature bytes. It checks `sign("<secret name>")` and writes a signing audit entry. For a generated key, use `require sign("ml_dsa_65_keypair.private")`.
+- `ml_dsa_65_verify(public, message, signature)` → bool. The public key, message and signature are bytes.
+
+Both key generators, encapsulation and signing require `random`. See [agent credentials](../../examples/post_quantum_agents/README.md) for a detached JWS example, [serve.md](serve.md) for TLS, and [observability.md](observability.md) for sealed receipts.
+
 ## Identity documents — `did:key`, canonical JSON, signed documents, receipts (v0.6.28+)
 
 Portable identity for agents and servers without a registry: a key IS an identifier (`did:key`),

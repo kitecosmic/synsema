@@ -94,6 +94,7 @@ Nitro / TDX / SEV-SNP / dstack); multi-agent coordination (blackboard/swarm); LL
 (reason/decide/analyze/generate) and tool calling with typed tool parameters; calibrated judgments
 as values (`judge`: whether/choose/rate on a System One model, probabilities and confidence to gate
 on, its own deny-by-default `judge` capability, honest offline degradation); human interaction;
+opt-in native ML-KEM and ML-DSA, hybrid TLS and attested receipts (builtins.md, serve.md, observability.md);
 HTTP/WebSocket/SQL/cron stdlib; real multi-core concurrency; frontend/templates; the native HTTP
 server (TLS, SSE, rate limiting, content negotiation); CSV/Parquet/JSON Lines import/export;
 pandas-style data analysis (summarize/join/pivot over lists of maps or the columnar `table`, missing data);
