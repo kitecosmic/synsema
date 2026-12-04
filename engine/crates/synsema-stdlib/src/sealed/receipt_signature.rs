@@ -1,4 +1,4 @@
-//! ML-DSA signing for host-provisioned, non-attested receipt identities.
+//! ML-DSA signing for sealed receipt identities.
 
 use super::{b64url_decode, b64url_encode};
 use aws_lc_rs::signature::{
@@ -9,9 +9,14 @@ use zeroize::Zeroizing;
 const KEY_PREFIX: &str = "mldsa65:";
 const PUBLIC_BYTES: usize = 1952;
 
-pub(super) struct Signer(PqdsaKeyPair);
+pub(crate) struct Signer(PqdsaKeyPair);
 
 impl Signer {
+    pub(crate) fn generate() -> Result<Self, String> {
+        PqdsaKeyPair::generate(&ML_DSA_65_SIGNING)
+            .map(Self)
+            .map_err(|_| "ML-DSA receipt key generation failed".to_string())
+    }
     pub(super) fn from_file(file: &std::ffi::OsStr) -> Result<Self, String> {
         let text = Zeroizing::new(
             std::fs::read_to_string(file)
@@ -33,7 +38,7 @@ impl Signer {
             .map_err(|_| "the receipt signing key is not ML-DSA-65 PKCS#8".to_string())
     }
 
-    pub(super) fn public(&self) -> String {
+    pub(crate) fn public(&self) -> String {
         format!(
             "{KEY_PREFIX}{}",
             b64url_encode(self.0.public_key().as_ref())
@@ -52,10 +57,7 @@ impl Signer {
 }
 
 pub(super) fn keypair() -> Result<(Zeroizing<String>, String), String> {
-    let pair = Signer(
-        PqdsaKeyPair::generate(&ML_DSA_65_SIGNING)
-            .map_err(|_| "ML-DSA receipt key generation failed")?,
-    );
+    let pair = Signer::generate()?;
     let private = pair
         .0
         .to_pkcs8v1()

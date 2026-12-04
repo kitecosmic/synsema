@@ -20,7 +20,7 @@ use synsema_core::bytesutil::{b64url_decode, b64url_encode};
 #[cfg(feature = "post-quantum")]
 mod hybrid;
 #[cfg(feature = "post-quantum")]
-mod receipt_signature;
+pub(crate) mod receipt_signature;
 
 /// El nombre de la suite, tal cual va en el header del recibo.
 pub const SUITE: &str = "HPKE-Base-X25519-SHA256-AES128GCM";
@@ -125,6 +125,9 @@ impl From<[u8; 32]> for AuditorPublicKey {
 }
 
 impl AuditorPublicKey {
+    pub fn is_hybrid(&self) -> bool {
+        self.format() == ReceiptFormat::V2
+    }
     pub fn parse(text: &str) -> Result<Self, String> {
         let Some(encoded) = text.trim().strip_prefix("v2:") else {
             return parse_auditor_key(text).map(Self::from);
@@ -303,7 +306,7 @@ pub struct RunKey {
     sk: RunSigner,
     pub identity: &'static str,
     #[cfg(feature = "post-quantum")]
-    receipt_signer: Option<receipt_signature::Signer>,
+    receipt_signer: Option<std::sync::Arc<receipt_signature::Signer>>,
 }
 
 enum RunSigner {
@@ -328,6 +331,13 @@ impl RunKey {
         Ok(Self::new(RunSigner::P256(sk), "attested"))
     }
 
+    pub fn from_attested_identity(identity: &crate::attest::AttestedIdentity) -> Result<RunKey, String> {
+        let key = Self::from_attested_scalar(&identity.private_scalar)?;
+        #[cfg(feature = "post-quantum")]
+        let key = Self { receipt_signer: identity.receipt_signer.clone(), ..key };
+        Ok(key)
+    }
+
     fn new(sk: RunSigner, identity: &'static str) -> Self {
         Self {
             sk,
@@ -350,7 +360,7 @@ impl RunKey {
         #[cfg(feature = "post-quantum")]
         {
             let mut key = self;
-            key.receipt_signer = Some(receipt_signature::Signer::from_file(&path)?);
+            key.receipt_signer = Some(std::sync::Arc::new(receipt_signature::Signer::from_file(&path)?));
             Ok(key)
         }
         #[cfg(not(feature = "post-quantum"))]
@@ -738,6 +748,17 @@ pub fn verify_receipt_with_policy(receipt: &Value, require_hybrid: bool, signer:
     Ok(p.header)
 }
 
+pub fn verify_attested_receipt(receipt: &Value, identity: &crate::attested_client::VerifiedReceiptIdentity) -> Result<Value, String> {
+    let p = parts(receipt)?;
+    check_attested_policy(&p, identity)?;
+    Ok(p.header)
+}
+
+fn check_attested_policy(parts: &Parts, identity: &crate::attested_client::VerifiedReceiptIdentity) -> Result<(), String> {
+    check_policy(parts, true, Some(&identity.signer))?;
+    identity.check_header(&parts.header)
+}
+
 fn check_policy(parts: &Parts, require_hybrid: bool, signer: Option<&str>) -> Result<(), String> {
     if require_hybrid && parts.format != ReceiptFormat::V2 {
         return Err("a hybrid receipt is required, but this is a v1 receipt".to_string());
@@ -755,7 +776,8 @@ fn check_policy(parts: &Parts, require_hybrid: bool, signer: Option<&str>) -> Re
 /// `{header, entries: [{seq, sealed, entry}], seed, clock, truncated}` (`seq`: la posición en la
 /// corrida).
 pub fn open_receipt(receipt: &Value, auditor_sk: &[u8]) -> Result<Value, String> {
-    open_with_format(receipt, auditor_sk, ReceiptFormat::V1, false, None)
+    let p = parts(receipt)?;
+    open_parts(p, auditor_sk, ReceiptFormat::V1)
 }
 
 pub fn open_receipt_with_key(receipt: &Value, key: &str, require_hybrid: bool) -> Result<Value, String> {
@@ -763,17 +785,27 @@ pub fn open_receipt_with_key(receipt: &Value, key: &str, require_hybrid: bool) -
 }
 
 pub fn open_receipt_with_policy(receipt: &Value, key: &str, require_hybrid: bool, signer: Option<&str>) -> Result<Value, String> {
+    let p = parts(receipt)?;
+    check_policy(&p, require_hybrid, signer)?;
+    open_encoded(p, key)
+}
+
+pub fn open_attested_receipt(receipt: &Value, key: &str, identity: &crate::attested_client::VerifiedReceiptIdentity) -> Result<Value, String> {
+    let p = parts(receipt)?;
+    check_attested_policy(&p, identity)?;
+    open_encoded(p, key)
+}
+
+fn open_encoded(p: Parts, key: &str) -> Result<Value, String> {
     let (format, encoded) = match key.trim().strip_prefix("v2:") {
         Some(encoded) => (ReceiptFormat::V2, encoded),
         None => (ReceiptFormat::V1, key.trim()),
     };
     let private = zeroize::Zeroizing::new(b64url_decode(encoded).map_err(|_| "--key is not base64url")?);
-    open_with_format(receipt, &private, format, require_hybrid, signer)
+    open_parts(p, &private, format)
 }
 
-fn open_with_format(receipt: &Value, auditor_sk: &[u8], format: ReceiptFormat, require_hybrid: bool, signer: Option<&str>) -> Result<Value, String> {
-    let p = parts(receipt)?;
-    check_policy(&p, require_hybrid, signer)?;
+fn open_parts(p: Parts, auditor_sk: &[u8], format: ReceiptFormat) -> Result<Value, String> {
     if p.format != format {
         return Err("the auditor private key version does not match the receipt version".to_string());
     }
@@ -1168,7 +1200,7 @@ mod tests {
         assert!(verify_receipt_with_policy(&unsigned, true, Some(&signer_public)).is_err());
 
         let mut key = RunKey::ephemeral();
-        key.receipt_signer = Some(receipt_signature::Signer::parse(&signer_private).unwrap());
+        key.receipt_signer = Some(std::sync::Arc::new(receipt_signature::Signer::parse(&signer_private).unwrap()));
         let receipt = build_receipt(&log, &context(&key)).unwrap();
         assert!(verify_receipt_with_policy(&receipt, true, Some(&signer_public)).is_ok());
         assert!(open_receipt_with_policy(&receipt, &auditor_private, true, Some(&signer_public)).is_ok());

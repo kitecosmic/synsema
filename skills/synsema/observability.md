@@ -152,8 +152,26 @@ Distribute the signer's public `mldsa65:` key through your trust configuration.
 Use `receipt verify --require-hybrid --signer <trusted-public>` or
 `receipt open --require-hybrid --signer <trusted-public>` to verify that
 specific key. Keep the signing key separate from the auditor's decryption key.
-Attested runs and servers reject this configuration until their evidence can
-bind the ML-DSA key.
+This host-key option is for non-attested receipts.
+
+**Attested v2 receipts.** Start `serve --attested --auditor <v2-public>`.
+Synsema generates the ML-DSA signing key inside the attested process. The
+`config.receipt_signer` field of `/.well-known/attestation` is part of the
+platform-signed binding and stays fixed across evidence renewal. Save that
+identity as `identity.json` and supply a separate, trusted policy with the
+`program_sha`, `formats` and expected hardware `measurements` (the same
+policy fields as [attested clients](attestation.md)). Verification checks the
+evidence, the attested program, the configuration and both receipt keys.
+
+```bash
+synsema receipt verify run.json --attestation identity.json --attest-policy policy.json
+synsema receipt open run.json --key @auditor-v2.key --attestation identity.json --attest-policy policy.json
+```
+
+The evidence must be valid at the policy's verification time (defaults to the
+system clock). Use the `mock` format only in tests. A host-provisioned signer
+file is incompatible with attestation. The separate `run --attest` artifact
+keeps its existing signature format.
 
 **Turning it on.** `run --auditor <pub>` / `serve --auditor <pub>`, or `SYNSEMA_AUDITOR_KEY` in the environment or `.env` (flag
 wins; listed commented in `synsema init`'s `.env.example`); a `synsema build` binary reads the variable; wasm: the `auditor` option ([deploy.md](deploy.md) § WebAssembly / docs 72-wasm). `synsema test --auditor <pub> [--receipt <path>]` (v0.6.49+, reads the variable too) seals ONE

@@ -2264,6 +2264,7 @@ fn attest_run(source: &str, filename: &str, input: &[u8], result: &synsema_core:
         tls_key: "none",
         profile: "pure",
         drivers: drivers.iter().map(|d| d.name()).collect(),
+        receipt_signer: None,
         // v0.6.58 (§13, D-15): los paquetes, atados como en el header sellado.
         modules: synsema_stdlib::attest::ran_modules(source, filename)?,
     };

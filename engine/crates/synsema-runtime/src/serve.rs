@@ -4572,7 +4572,7 @@ fn make_serve_hook(
             }
             if !synsema_stdlib::sealed::serve_receipts_on() {
                 let key = match &attested_identity {
-                    Some(id) => synsema_stdlib::sealed::RunKey::from_attested_scalar(&id.private_scalar)
+                    Some(id) => synsema_stdlib::sealed::RunKey::from_attested_identity(id)
                         .map_err(|e| Control::Error(RuntimeError::new(format!("serve --auditor: {}", e))))?,
                     None => match identity_key_from_env() {
                         Some(seed) => synsema_stdlib::sealed::RunKey::from_identity_seed(&seed),
@@ -4964,6 +4964,7 @@ fn serve_inner(source: &str, filename: &str, secure: bool, overrides: ServeOverr
             },
             // Los llena `build_attested_identity` con los drivers elegidos (T4).
             drivers: Vec::new(),
+            receipt_signer: None,
             // v0.6.58 (§13, D-15, R11): los paquetes del programa entran en `config_sha`.
             modules: match synsema_core::modtable::table_for(source, filename) {
                 Ok(t) => {
@@ -4975,7 +4976,8 @@ fn serve_inner(source: &str, filename: &str, secure: bool, overrides: ServeOverr
                 Err(e) => return RunResult { success: false, output: Vec::new(), errors: vec![format!("Runtime error: {}", e)], ..Default::default() },
             },
         };
-        match synsema_stdlib::attest::build_attested_identity(source, filename, config)
+        let sign_hybrid_receipts = overrides.auditor.as_ref().is_some_and(|key| key.is_hybrid());
+        match synsema_stdlib::attest::build_attested_identity_for_receipts(source, filename, config, sign_hybrid_receipts)
             .and_then(synsema_stdlib::attest::install_attested_identity)
         {
             Ok(()) => {}

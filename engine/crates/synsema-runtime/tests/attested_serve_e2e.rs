@@ -220,6 +220,7 @@ fn well_known_attestation_binds_the_tls_key_to_the_program() {
         profile: "native",
         drivers: vec!["mock"],
         modules: None,
+        receipt_signer: None,
     };
     assert_eq!(cfg["drivers"], serde_json::json!(["mock"]), "T4: config nombra los drivers");
     assert_eq!(j["config_sha"], hex(&expected_cfg.sha()), "config_sha = sha256(json canónico del config publicado)");

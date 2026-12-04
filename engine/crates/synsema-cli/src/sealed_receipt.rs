@@ -220,9 +220,22 @@ fn write_new_private_key(file: &str, key: &str) -> std::io::Result<()> {
     file.flush()
 }
 
+fn read_attested_receipt_identity(path: &str, policy_path: &str) -> Result<synsema_stdlib::attested_client::VerifiedReceiptIdentity, String> {
+    let policy = std::fs::read_to_string(policy_path).map_err(|e| format!("cannot read attestation policy: {e}"))?;
+    let policy = synsema_stdlib::json_exact::parse(&policy)
+        .map_err(|e| format!("invalid attestation policy JSON: {e}"))?;
+    let spec = synsema_stdlib::attested_client::parse_attested_spec(&policy, "--attest-policy").map_err(|e| match e {
+        synsema_core::interpreter::Control::Error(error) => error.into_message(),
+        _ => "invalid attestation policy".to_string(),
+    })?;
+    let evidence = std::fs::read(path).map_err(|e| format!("cannot read attestation identity: {e}"))?;
+    synsema_stdlib::attested_client::verify_receipt_identity(&evidence, &spec)
+}
+
 /// Generación de claves, verificación y apertura de recibos del auditor.
 pub fn cmd_receipt(args: &[String]) -> ExitCode {
     const USAGE: &str = "usage: synsema receipt open <receipt.json> --key <auditor private key | @file> [--line N] [--require-hybrid] [--signer <ML-DSA public key>]\n       synsema receipt verify <receipt.json> [--require-hybrid] [--signer <ML-DSA public key>]\n       synsema receipt keygen [--hybrid] [--out <private key file>]\n       synsema receipt signer-keygen --out <private key file>";
+    const ATTESTATION_USAGE: &str = "For an attested receipt, pass --attestation <identity.json> --attest-policy <trusted-policy.json> in place of --signer.";
     let sub = args.get(2).map(String::as_str);
     match sub {
         Some("keygen") => {
@@ -309,10 +322,21 @@ pub fn cmd_receipt(args: &[String]) -> ExitCode {
             let mut line: Option<usize> = None;
             let mut require_hybrid = false;
             let mut signer = None;
+            let mut attestation = None;
+            let mut attest_policy = None;
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
                     "--require-hybrid" => require_hybrid = true,
+                    flag @ ("--attestation" | "--attest-policy") => {
+                        let slot = if flag == "--attestation" { &mut attestation } else { &mut attest_policy };
+                        let Some(path) = args.get(i + 1).filter(|value| !value.starts_with("--") && slot.is_none()) else {
+                            eprintln!("synsema receipt: {flag} requires one file path\n{ATTESTATION_USAGE}");
+                            return ExitCode::from(2);
+                        };
+                        *slot = Some(path.as_str());
+                        i += 1;
+                    }
                     "--signer" if signer.is_none() => {
                         let Some(public) = args.get(i + 1).filter(|value| value.starts_with("mldsa65:")) else {
                             eprintln!("synsema receipt: --signer requires an mldsa65: public key");
@@ -343,7 +367,24 @@ pub fn cmd_receipt(args: &[String]) -> ExitCode {
                 }
                 i += 1;
             }
-            let verify = |receipt: &serde_json::Value| sealed::verify_receipt_with_policy(receipt, require_hybrid, signer);
+            let attested_identity = match (attestation, attest_policy, signer) {
+                (None, None, _) => None,
+                (Some(identity), Some(policy), None) => match read_attested_receipt_identity(identity, policy) {
+                    Ok(verified) => Some(verified),
+                    Err(e) => {
+                        eprintln!("synsema receipt: {e}");
+                        return ExitCode::from(1);
+                    }
+                },
+                _ => {
+                    eprintln!("synsema receipt: {ATTESTATION_USAGE}");
+                    return ExitCode::from(2);
+                }
+            };
+            let verify = |receipt: &serde_json::Value| match &attested_identity {
+                Some(identity) => sealed::verify_attested_receipt(receipt, identity),
+                None => sealed::verify_receipt_with_policy(receipt, require_hybrid, signer),
+            };
             let Some(path) = path else {
                 eprintln!("{}", USAGE);
                 return ExitCode::from(2);
@@ -445,7 +486,10 @@ pub fn cmd_receipt(args: &[String]) -> ExitCode {
                     },
                     None => k,
                 };
-                sealed::open_receipt_with_policy(&receipt, &k, require_hybrid, signer)
+                match &attested_identity {
+                    Some(identity) => sealed::open_attested_receipt(&receipt, &k, identity),
+                    None => sealed::open_receipt_with_policy(&receipt, &k, require_hybrid, signer),
+                }
             };
             match out {
                 Ok(v) => {
@@ -459,7 +503,7 @@ pub fn cmd_receipt(args: &[String]) -> ExitCode {
             }
         }
         _ => {
-            eprintln!("{}", USAGE);
+            eprintln!("{USAGE}\n{ATTESTATION_USAGE}");
             ExitCode::from(2)
         }
     }
