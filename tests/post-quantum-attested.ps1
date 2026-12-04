@@ -45,6 +45,7 @@ $expired = Join-Path $dir 'expired.json'
 [IO.File]::WriteAllText($policy, (@{program_sha=$programHash; formats=@('mock')} | ConvertTo-Json -Compress))
 [IO.File]::WriteAllText($expired, (@{program_sha=$programHash; formats=@('mock'); now=[long]4102444800} | ConvertTo-Json -Compress))
 $processes = [Collections.Generic.List[Diagnostics.Process]]::new()
+$windowOptions = if ($IsWindows) { @{ WindowStyle = 'Hidden' } } else { @{} }
 function Start-Attested($name) {
     $socket = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
     $socket.Start()
@@ -54,7 +55,7 @@ function Start-Attested($name) {
     $err = Join-Path $dir "$name.err"
     $receipts = Join-Path $dir "$name.jsonl"
     $identity = Join-Path $dir "$name.identity.json"
-    $proc = Start-Process -FilePath $bin -ArgumentList @('serve','--attested','--port',$port,'--auditor',$public,'--receipt',('"{0}"' -f $receipts),('"{0}"' -f $server)) -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
+    $proc = Start-Process -FilePath $bin -ArgumentList @('serve','--attested','--port',$port,'--auditor',$public,'--receipt',('"{0}"' -f $receipts),('"{0}"' -f $server)) -RedirectStandardOutput $out -RedirectStandardError $err -PassThru @windowOptions
     $processes.Add($proc)
     $url="https://127.0.0.1:$port"
     $ready=$false

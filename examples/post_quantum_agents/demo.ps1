@@ -94,11 +94,12 @@ $previousPolicy = $env:SYNSEMA_TLS_KX
 $previousAuth = $env:SYNSEMA_TLS_AUTH
 $previousLog = $env:SYNSEMA_TLS_LOG_NEGOTIATION
 $proc = $null
+$windowOptions = if ($IsWindows) { @{ WindowStyle = 'Hidden' } } else { @{} }
 try {
   $env:SYNSEMA_TLS_KX = 'require-hybrid'
   $env:SYNSEMA_TLS_AUTH = 'default'
   $env:SYNSEMA_TLS_LOG_NEGOTIATION = '1'
-  $proc = Start-Process -FilePath $binary -ArgumentList @('serve',('"{0}"' -f $serverFile),'--tls-cert',('"{0}"' -f $certFile),'--tls-key',('"{0}"' -f $keyFile)) -WindowStyle Hidden -RedirectStandardError $serverError -RedirectStandardOutput $serverOutput -PassThru
+  $proc = Start-Process -FilePath $binary -ArgumentList @('serve',('"{0}"' -f $serverFile),'--tls-cert',('"{0}"' -f $certFile),'--tls-key',('"{0}"' -f $keyFile)) -RedirectStandardError $serverError -RedirectStandardOutput $serverOutput -PassThru @windowOptions
   $ready = $false
   foreach ($attempt in 1..30) {
     if ($proc.HasExited) { throw 'TLS server exited' }
