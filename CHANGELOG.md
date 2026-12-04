@@ -1,5 +1,7 @@
 # Changelog
 
+- Update Curve25519 dependencies to address RUSTSEC-2026-0620 in the engine and Vela guest lockfiles. Sealed receipt v1 retains its RFC 9180 format.
+
 - Package top-level capability errors now explain that the operation must move into a task declaring the capability, even if another task already declares it.
 
 Notable changes to the Synsema language, engine and tooling. The entries that matter most are the

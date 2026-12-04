@@ -62,27 +62,30 @@ impl Envelope {
     }
 }
 
-/// El RNG de HPKE (los traits de `rand_core` 0.9 que re-exporta la crate) sobre una función que
+/// El RNG de HPKE sobre una función que
 /// llena bytes: la entropía del SO en el uso real, bytes fijos en el test de los vectores.
 struct FillRng<F: FnMut(&mut [u8])>(F);
 
-impl<F: FnMut(&mut [u8])> hpke::rand_core::RngCore for FillRng<F> {
-    fn next_u32(&mut self) -> u32 {
+impl<F: FnMut(&mut [u8])> hpke::rand_core::TryRng for FillRng<F> {
+    type Error = std::convert::Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
         let mut b = [0u8; 4];
         (self.0)(&mut b);
-        u32::from_le_bytes(b)
+        Ok(u32::from_le_bytes(b))
     }
-    fn next_u64(&mut self) -> u64 {
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
         let mut b = [0u8; 8];
         (self.0)(&mut b);
-        u64::from_le_bytes(b)
+        Ok(u64::from_le_bytes(b))
     }
-    fn fill_bytes(&mut self, dst: &mut [u8]) {
-        (self.0)(dst)
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        (self.0)(dst);
+        Ok(())
     }
 }
 
-impl<F: FnMut(&mut [u8])> hpke::rand_core::CryptoRng for FillRng<F> {}
+impl<F: FnMut(&mut [u8])> hpke::rand_core::TryCryptoRng for FillRng<F> {}
 
 fn os_fill(buf: &mut [u8]) {
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, buf);
@@ -104,7 +107,7 @@ pub fn parse_auditor_key(b64: &str) -> Result<[u8; 32], String> {
 
 /// Un par de claves nuevo para un auditor: `(privada, pública)` en base64url.
 pub fn generate_keypair() -> (String, String) {
-    let (sk, pk) = X25519HkdfSha256::gen_keypair(&mut FillRng(os_fill));
+    let (sk, pk) = X25519HkdfSha256::gen_keypair_with_rng(&mut FillRng(os_fill));
     (b64url_encode(&sk.to_bytes()), b64url_encode(&pk.to_bytes()))
 }
 
@@ -190,7 +193,7 @@ fn pack_plaintext(content: &[u8], size: usize) -> Result<Vec<u8>, String> {
 fn seal_with<F: FnMut(&mut [u8])>(pk: &[u8; 32], content: &[u8], size: usize, aad: &[u8], rng: F) -> Result<Envelope, String> {
     let plain = zeroize::Zeroizing::new(pack_plaintext(content, size)?);
     let pk = <X25519HkdfSha256 as hpke::Kem>::PublicKey::from_bytes(pk).map_err(|_| "the auditor key is not a valid X25519 public key".to_string())?;
-    let (enc, ct) = hpke::single_shot_seal::<AesGcm128, HkdfSha256, X25519HkdfSha256, _>(&OpModeS::Base, &pk, INFO, &plain, aad, &mut FillRng(rng))
+    let (enc, ct) = hpke::single_shot_seal_with_rng::<AesGcm128, HkdfSha256, X25519HkdfSha256>(&OpModeS::Base, &pk, INFO, &plain, aad, &mut FillRng(rng))
         .map_err(|e| format!("sealing the receipt failed: {:?}", e))?;
     let mut e = [0u8; 32];
     e.copy_from_slice(&enc.to_bytes());
@@ -1071,7 +1074,11 @@ mod tests {
         let ikm_r = h("6db9df30aa07dd42ee5e8181afdb977e538f5e1fec8a06223f33f7013e525037");
         let (sk_r, pk_r) = X25519HkdfSha256::derive_keypair(&ikm_r);
         assert_eq!(pk_r.to_bytes().to_vec(), h("3948cfe0ad1ddb695d780e59077195da6c56506b027329794ab02bca80815c4d"));
-        assert_eq!(sk_r.to_bytes().to_vec(), h("4612c550263fc8ad58375df3f557aac531d26850903e55a9f23f21d8534e8ac8"));
+        // hpke 0.15 serializes a clamped scalar. Import the RFC's original scalar
+        // to exercise compatibility with auditor keys saved by the old provider.
+        let original_scalar = h("4612c550263fc8ad58375df3f557aac531d26850903e55a9f23f21d8534e8ac8");
+        let legacy_sk = <X25519HkdfSha256 as hpke::Kem>::PrivateKey::from_bytes(&original_scalar).unwrap();
+        assert_eq!(sk_r.to_bytes(), legacy_sk.to_bytes());
         let pt = h("4265617574792069732074727574682c20747275746820626561757479");
         let aad = h("436f756e742d30");
         let mut fixed = ikm_e.clone();
@@ -1080,10 +1087,10 @@ mod tests {
             b[..n].copy_from_slice(&fixed[..n]);
             fixed.drain(..n);
         });
-        let (enc, ct) = hpke::single_shot_seal::<AesGcm128, HkdfSha256, X25519HkdfSha256, _>(&OpModeS::Base, &pk_r, &info, &pt, &aad, &mut { rng }).unwrap();
+        let (enc, ct) = hpke::single_shot_seal_with_rng::<AesGcm128, HkdfSha256, X25519HkdfSha256>(&OpModeS::Base, &pk_r, &info, &pt, &aad, &mut { rng }).unwrap();
         assert_eq!(enc.to_bytes().to_vec(), h("37fda3567bdbd628e88668c3c8d7e97d1d1253b6d4ea6d44c150f741f1bf4431"));
         assert_eq!(ct, h("f938558b5d72f1a23810b4be2ab4f84331acc02fc97babc53a52ae8218a355a96d8770ac83d07bea87e13c512a"));
-        let back = hpke::single_shot_open::<AesGcm128, HkdfSha256, X25519HkdfSha256>(&OpModeR::Base, &sk_r, &enc, &info, &ct, &aad).unwrap();
+        let back = hpke::single_shot_open::<AesGcm128, HkdfSha256, X25519HkdfSha256>(&OpModeR::Base, &legacy_sk, &enc, &info, &ct, &aad).unwrap();
         assert_eq!(back, pt);
     }
 

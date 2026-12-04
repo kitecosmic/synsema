@@ -1,16 +1,16 @@
 //! Experimental receipt v2 suite. HPKE delegates X-Wing and the key schedule to its provider.
 
 use super::{b64url_encode, pack_plaintext, parse_auditor_key, unpack_plaintext, HYBRID_ENC_BYTES};
-use hpke_pq::{
+use hpke::{
     aead::AesGcm256, kdf::HkdfSha256, kem::XWingRejectNonContrib as XWing, Deserializable,
     Kem as _, OpModeR, OpModeS, Serializable,
 };
 use zeroize::{Zeroize, Zeroizing};
 
 pub(super) const INFO: &[u8] = b"synsema-receipt-v2";
-type PublicKey = <XWing as hpke_pq::Kem>::PublicKey;
-type PrivateKey = <XWing as hpke_pq::Kem>::PrivateKey;
-type EncappedKey = <XWing as hpke_pq::Kem>::EncappedKey;
+type PublicKey = <XWing as hpke::Kem>::PublicKey;
+type PrivateKey = <XWing as hpke::Kem>::PrivateKey;
+type EncappedKey = <XWing as hpke::Kem>::EncappedKey;
 
 pub(super) fn validate_public(bytes: &[u8]) -> Result<(), String> {
     PublicKey::from_bytes(bytes).map_err(|_| "the auditor key is not a valid X-Wing public key")?;
@@ -35,7 +35,7 @@ pub(super) fn seal(key: &[u8], content: &[u8], size: usize, aad: &[u8]) -> Resul
     let key = PublicKey::from_bytes(key)
         .map_err(|_| "the auditor key is not a valid X-Wing public key")?;
     let plaintext = Zeroizing::new(pack_plaintext(content, size)?);
-    let (enc, mut ct) = hpke_pq::single_shot_seal::<AesGcm256, HkdfSha256, XWing>(
+    let (enc, mut ct) = hpke::single_shot_seal::<AesGcm256, HkdfSha256, XWing>(
         &OpModeS::Base,
         &key,
         INFO,
@@ -65,7 +65,7 @@ pub(super) fn open(
         .ok_or("hybrid envelope too short")?;
     let enc = EncappedKey::from_bytes(enc).map_err(|_| "malformed hybrid encapsulated key")?;
     let plaintext = Zeroizing::new(
-        hpke_pq::single_shot_open::<AesGcm256, HkdfSha256, XWing>(
+        hpke::single_shot_open::<AesGcm256, HkdfSha256, XWing>(
             &OpModeR::Base, &key, &enc, INFO, ct, aad,
         ).map_err(|_| "the hybrid envelope does not open with this key (wrong key, or the envelope or header was changed)")?,
     );
