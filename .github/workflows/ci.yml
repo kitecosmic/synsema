@@ -6,6 +6,7 @@ on:
   push:
     branches: ["main"]
   pull_request:
+  workflow_dispatch:
 
 # The GITHUB_TOKEN every job gets: read the repository, nothing else. Without this block it takes
 # the repository/organisation default, which can be read-write on every push and pull request —
