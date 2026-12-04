@@ -91,10 +91,12 @@ $serverOutput = Join-Path $dir 'server.out'
 $clientLog = Join-Path $dir 'client.log'
 $classicLog = Join-Path $dir 'classic.log'
 $previousPolicy = $env:SYNSEMA_TLS_KX
+$previousAuth = $env:SYNSEMA_TLS_AUTH
 $previousLog = $env:SYNSEMA_TLS_LOG_NEGOTIATION
 $proc = $null
 try {
   $env:SYNSEMA_TLS_KX = 'require-hybrid'
+  $env:SYNSEMA_TLS_AUTH = 'default'
   $env:SYNSEMA_TLS_LOG_NEGOTIATION = '1'
   $proc = Start-Process -FilePath $binary -ArgumentList @('serve',('"{0}"' -f $serverFile),'--tls-cert',('"{0}"' -f $certFile),'--tls-key',('"{0}"' -f $keyFile)) -WindowStyle Hidden -RedirectStandardError $serverError -RedirectStandardOutput $serverOutput -PassThru
   $ready = $false
@@ -119,6 +121,7 @@ try {
 } finally {
   if ($proc -and !$proc.HasExited) { Stop-Process -Id $proc.Id }
   $env:SYNSEMA_TLS_KX = $previousPolicy
+  $env:SYNSEMA_TLS_AUTH = $previousAuth
   $env:SYNSEMA_TLS_LOG_NEGOTIATION = $previousLog
   $cert.Dispose()
   $key.Dispose()

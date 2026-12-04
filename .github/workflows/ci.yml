@@ -81,6 +81,8 @@ jobs:
           export SYNSEMA_AUDIT_DIR="$RUNNER_TEMP/synsema-pq-audit"
           bash tests/programs-load.sh examples/post_quantum_agents/credentials.syn examples/post_quantum_agents/credentials.test.syn
           pwsh -NoProfile -File examples/post_quantum_agents/demo.ps1 -Synsema "$SYN"
+      - name: Exercise receipt verification against mock attestation
+        run: pwsh -NoProfile -File tests/post-quantum-attested.ps1 -Synsema engine/target/debug/synsema
 
   # v0.6.46: guardia de rendimiento por instrucciones contra un ancla fija (engine/perf/guard.py).
   # Falla si un programa del corpus, en cualquiera de los tres caminos del motor (nivel nativo, VM,
