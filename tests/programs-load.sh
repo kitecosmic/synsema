@@ -51,6 +51,9 @@ for f in "${ALL[@]}"; do
 done
 echo "== load + self-test: synsema test --labels"
 for f in "${ALL[@]}"; do
+  if [ "$f" = "examples/post_quantum_agents/credentials.test.syn" ] && [ "${SYN_POST_QUANTUM:-0}" != 1 ]; then
+    printf '   parse %-62s (self-test runs in the post-quantum job)\n' "$f"; continue
+  fi
   # Under `bash -e` (the CI shell) a failing ASSIGNMENT kills the script, and this one fails on
   # purpose for a `serve` program (which does not run under `test`). Without the `|| rc=$?` the job
   # died on the first expected case, before printing which one it was.

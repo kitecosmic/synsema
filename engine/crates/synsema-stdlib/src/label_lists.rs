@@ -110,6 +110,7 @@ pub const LABEL_PURE_BUILTINS: &[&str] = &[
     // TIEMPO que la spec declara NO cubierto)
     "arg", "args", "date_parts", "flush", "format_time", "now", "parse_time", "platform", "push_vapid_keys",
     "random", "random_bytes", "random_int", "sleep", "steps", "token",
+    "ml_kem_768_keypair", "ml_kem_768_encapsulate", "ml_dsa_65_keypair",
     // Firma y custodia: escriben una entrada de AUDIT (nombre de la clave y ubicación, ambos públicos) pero el
     // material y el resultado se quedan DENTRO del programa — la firma de un dato privado sale privada por el
     // despacho genérico, y publicarla exige pasar por un sumidero o un `declassify`
@@ -117,6 +118,7 @@ pub const LABEL_PURE_BUILTINS: &[&str] = &[
     "hd_derive", "http_sign", "keystore_export", "keystore_import", "mnemonic_from_entropy",
     "mnemonic_generate", "mnemonic_to_entropy", "mnemonic_to_seed", "rsa_sign_sha256", "schnorr_pubkey",
     "schnorr_sign", "secp256k1_pubkey", "secp256k1_recover", "secp256k1_sign", "wif_import",
+    "ml_dsa_65_sign",
     // Identidad atestada y verificación de documentos: leen lo que el propio proceso publica; `attestation_key`
     // Devuelve un secret SELLADO  que sólo consumen firma y ECDH con la clave propia
     "attestation_document", "attestation_key", "attestation_verify",

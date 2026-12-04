@@ -177,6 +177,8 @@ pub const BUILTIN_CAPS: &[(&str, &str)] = &[
     ("push_vapid_keys", "random"), // material secreto nuevo, como token()/random_bytes()
     ("random", "random"), ("random_int", "random"), ("random_bytes", "random"),
     ("ecdh_keypair", "random"),
+    ("ml_kem_768_keypair", "random"), ("ml_kem_768_encapsulate", "random"),
+    ("ml_dsa_65_keypair", "random"),
     ("token", "random"),
     // llm (las expresiones reason/decide/analyze/generate se detectan por nodo)
     ("llm_step", "llm"),
@@ -189,6 +191,7 @@ pub const BUILTIN_CAPS: &[(&str, &str)] = &[
     ("add_rule", "memory"), ("check_rules", "memory"), ("get_rules", "memory"),
     // valor: firmar, custodiar, gastar
     ("secp256k1_sign", "sign"), ("ed25519_sign", "sign"), ("schnorr_sign", "sign"),
+    ("ml_dsa_65_sign", "sign"),
     ("evm_tx", "sign"), ("evm_tx_create", "sign"), ("evm_tx_raw", "sign"), ("solana_tx", "sign"),
     ("solana_tx_raw", "sign"), ("algorand_tx", "sign"), ("algorand_tx_raw", "sign"), ("btc_tx", "sign"),
     ("psbt_finalize", "sign"),

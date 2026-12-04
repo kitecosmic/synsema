@@ -54,6 +54,34 @@ jobs:
       - name: Test
         run: cargo test --locked --manifest-path engine/Cargo.toml --workspace
 
+  post-quantum:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
+        with:
+          toolchain: "1.99.1"
+      - name: Test native TLS, receipts and attestation
+        run: cargo test --locked --manifest-path engine/Cargo.toml -p synsema-stdlib --lib --features post-quantum
+      - name: Check builtin label coverage
+        run: cargo test --locked --manifest-path engine/Cargo.toml -p synsema-runtime --test labels_sinks_e2e --features synsema-stdlib/post-quantum every_effectful_family_is_a_label_sink
+      - name: Build the opt-in CLI
+        run: cargo build --locked --manifest-path engine/Cargo.toml -p synsema-cli --features post-quantum
+      - name: Exercise the credential package and the strict HTTPS/WSS listener
+        env:
+          SYN: engine/target/debug/synsema
+          SYN_POST_QUANTUM: "1"
+        run: |
+          export SYNSEMA_AUDIT_DIR="$RUNNER_TEMP/synsema-pq-audit"
+          bash tests/programs-load.sh examples/post_quantum_agents/credentials.syn examples/post_quantum_agents/credentials.test.syn
+          pwsh -NoProfile -File examples/post_quantum_agents/demo.ps1 -Synsema "$SYN"
+
   # v0.6.46: guardia de rendimiento por instrucciones contra un ancla fija (engine/perf/guard.py).
   # Falla si un programa del corpus, en cualquiera de los tres caminos del motor (nivel nativo, VM,
   # tree-walker), pasa +0,3 % sobre `engine/perf/baseline.json` (o su límite aprobado por fila), y
