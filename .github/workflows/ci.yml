@@ -115,12 +115,28 @@ jobs:
       - name: Install valgrind
         # Sin el disparador de man-db: en ubuntu-24.04 regenerar los índices de los manuales deja
         # `apt-get install` colgado decenas de minutos (pasó en la primera corrida de este job).
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           echo 'man-db man-db/auto-update boolean false' | sudo debconf-set-selections
           sudo rm -f /var/lib/man-db/auto-update
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends valgrind
+          apt_options=(
+            -o Acquire::Retries=2
+            -o Acquire::http::Timeout=30
+            -o Acquire::https::Timeout=30
+            -o DPkg::Lock::Timeout=60
+          )
+          # Valgrind comes from Ubuntu. Leave unrelated runner repositories out
+          # of this install when Noble's own source file is available.
+          if [[ -f /etc/apt/sources.list.d/ubuntu.sources ]]; then
+            apt_options+=(
+              -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+              -o Dir::Etc::sourceparts=-
+            )
+          fi
+          echo 'Updating package lists for Valgrind'
+          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update -qq
+          echo 'Installing Valgrind'
+          sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" install -y -qq --no-install-recommends valgrind
           valgrind --version
       - name: Build the core `run` (release, as published, with symbols)
         env:
