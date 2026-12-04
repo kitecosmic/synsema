@@ -171,6 +171,10 @@ fn unhex(s: &str, what: &str) -> Result<Vec<u8>, String> {
 /// el cliente. Cualquier duda es error (y el request del usuario no sale).
 pub fn verify_identity(body: &[u8], handshake_spki: &[u8], spec: &AttestedSpec) -> Result<AttestedInfo, String> {
     let j: serde_json::Value = serde_json::from_slice(body).map_err(|_| "the identity is not JSON".to_string())?;
+    verify_identity_json(&j, handshake_spki, spec)
+}
+
+fn verify_identity_json(j: &serde_json::Value, handshake_spki: &[u8], spec: &AttestedSpec) -> Result<AttestedInfo, String> {
     // 3. La clave del documento es la del handshake.
     let pk_hex = field(&j, "public_key_hex")?.to_ascii_lowercase();
     if unhex(&pk_hex, "public_key_hex")? != handshake_spki {
@@ -243,6 +247,68 @@ pub fn verify_identity(body: &[u8], handshake_spki: &[u8], spec: &AttestedSpec) 
         }
     }
     Ok(AttestedInfo { program_sha, public_key_hex: hex_encode(handshake_spki), formats: verified, config_json: config.to_string() })
+}
+
+/// An offline receipt identity, trusted after verifying the platform evidence and policy.
+pub struct VerifiedReceiptIdentity {
+    pub(crate) signer: String,
+    program_sha: String,
+    config_sha: String,
+    p256_spki: Vec<u8>,
+}
+
+impl VerifiedReceiptIdentity {
+    pub(crate) fn check_header(&self, header: &serde_json::Value) -> Result<(), String> {
+        use p256::elliptic_curve::sec1::ToSec1Point;
+
+        for (path, expected) in [
+            ("/program_sha", self.program_sha.as_str()),
+            ("/config_sha", self.config_sha.as_str()),
+            ("/run_key/identity", "attested"),
+            ("/run_key/alg", "P-256"),
+        ] {
+            if header.pointer(path).and_then(serde_json::Value::as_str) != Some(expected) {
+                return Err(format!("the receipt header {path} does not match the attested identity"));
+            }
+        }
+        let p256_key = header.pointer("/run_key/public").and_then(serde_json::Value::as_str)
+            .and_then(|key| synsema_core::bytesutil::b64url_decode(key).ok())
+            .and_then(|key| p256::PublicKey::from_sec1_bytes(&key).ok())
+            .ok_or("the receipt does not include a valid P-256 public key")?;
+        let spki = crate::attest::der::ec_spki(
+            crate::attest::der::OID_PRIME256V1,
+            p256_key.to_sec1_point(false).as_bytes(),
+        );
+        if spki != self.p256_spki {
+            return Err("the receipt P-256 key does not match the attested identity".to_string());
+        }
+        Ok(())
+    }
+}
+
+pub fn verify_receipt_identity(body: &[u8], spec: &AttestedSpec) -> Result<VerifiedReceiptIdentity, String> {
+    // A hardware document without pinned measurements identifies a platform, not the code
+    // advancing our receipt policy. Mock is available only when the policy explicitly names it.
+    for format in &spec.formats {
+        if format != "mock" && !spec.measurements.iter().any(|(name, value)| name == format && value.is_some()) {
+            return Err(format!("receipt attestation requires trusted measurements for {format}"));
+        }
+    }
+    let identity: serde_json::Value = serde_json::from_slice(body).map_err(|_| "the identity is not JSON".to_string())?;
+    let spki = unhex(field(&identity, "public_key_hex")?, "public_key_hex")?;
+    // The hardware-signed binding authenticates this SPKI for an offline receipt. The
+    // online entry point separately checks the SPKI observed on the live TLS connection.
+    let verified = verify_identity_json(&identity, &spki, spec)?;
+    let signer = identity.pointer("/config/receipt_signer")
+        .and_then(serde_json::Value::as_str)
+        .filter(|key| key.starts_with("mldsa65:"))
+        .ok_or("the attestation does not bind an ML-DSA receipt signing key")?;
+    Ok(VerifiedReceiptIdentity {
+        signer: signer.to_string(),
+        program_sha: verified.program_sha,
+        config_sha: field(&identity, "config_sha")?.to_ascii_lowercase(),
+        p256_spki: spki,
+    })
 }
 
 #[cfg(test)]

@@ -8,6 +8,13 @@ Each says what changed, why, and what to write instead.
 
 Versions follow the release tags (`v0.6.24`, `v0.6.25`, …). Dates are the release date.
 
+## v0.6.69
+
+- Update Curve25519 dependencies to address RUSTSEC-2026-0620 in the engine and Vela guest lockfiles. Sealed receipt v1 retains its RFC 9180 format.
+- Add opt-in native ML-KEM-768 and ML-DSA-65 builtins and an agent credential example. Build the CLI with the Cargo feature `post-quantum`.
+- Add hybrid TLS 1.3 key exchange for HTTPS/WSS and experimental ML-DSA certificate authentication with manual TLS.
+- Add experimental hybrid sealed receipts (v2), optional ML-DSA signatures, and offline receipt verification against a trusted attestation policy. The standard release binaries omit the feature.
+
 ## v0.6.68 — 2026-11-26
 
 - **Breaking: packages must declare `stdout`.** `print`, `show`, `log`, `eprint`, `term_write`

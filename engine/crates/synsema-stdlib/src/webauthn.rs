@@ -1150,7 +1150,7 @@ mod tests {
 
         // RS256 (RSA 2048, PKCS#1 v1.5)
         use rsa::pkcs1v15::SigningKey;
-        use rsa::signature::SignatureEncoding;
+        use rsa::signature::{SignatureEncoding, Signer as _};
         use rsa::traits::PublicKeyParts;
         let rsa_sk = rsa::RsaPrivateKey::new(&mut rand::rngs::OsRng, 2048).expect("keygen");
         let rsa_pk = rsa_sk.to_public_key();

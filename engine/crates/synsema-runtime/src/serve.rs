@@ -641,7 +641,7 @@ pub struct ServeOverrides {
     pub attested: bool,
     /// v0.6.46 (E6-h) — `--auditor` (o `SYNSEMA_AUDITOR_KEY`): la pública X25519 del auditor. Cada
     /// request que corre código del programa deja un recibo sellado, escrito antes de la respuesta.
-    pub auditor: Option<[u8; 32]>,
+    pub auditor: Option<synsema_stdlib::sealed::AuditorPublicKey>,
     /// v0.6.46 (E6-h) — `--receipt <ruta|fd:N>`: adónde van los recibos (una línea por request;
     /// la ruta se abre para agregar). Sin esto, stderr.
     pub receipt: Option<String>,
@@ -4558,7 +4558,7 @@ fn make_serve_hook(
         // respuesta; una ruta `stream`/`socket` manda su body mientras corre, antes de que el recibo
         // exista: con auditor se rechaza al cargar. Firma la clave atestada bajo `--attested`, la de
         // `SYNSEMA_IDENTITY_KEY` si la hay, o una efímera del proceso (el header dice cuál).
-        if let Some(auditor) = overrides.auditor {
+        if let Some(auditor) = &overrides.auditor {
             for (label, rs) in std::iter::once(("", &routes)).chain(built_vhosts.iter().map(|v| (v.pattern.as_str(), &v.routes))) {
                 if let Some(r) = rs.iter().find(|r| r.streaming || r.socket) {
                     return Err(Control::Error(RuntimeError::new(format!(
@@ -4572,17 +4572,18 @@ fn make_serve_hook(
             }
             if !synsema_stdlib::sealed::serve_receipts_on() {
                 let key = match &attested_identity {
-                    Some(id) => synsema_stdlib::sealed::RunKey::from_attested_scalar(&id.private_scalar)
+                    Some(id) => synsema_stdlib::sealed::RunKey::from_attested_identity(id)
                         .map_err(|e| Control::Error(RuntimeError::new(format!("serve --auditor: {}", e))))?,
                     None => match identity_key_from_env() {
                         Some(seed) => synsema_stdlib::sealed::RunKey::from_identity_seed(&seed),
                         None => synsema_stdlib::sealed::RunKey::ephemeral(),
                     },
-                };
+                }.with_configured_receipt_signer(auditor)
+                    .map_err(|e| Control::Error(RuntimeError::new(format!("serve --auditor: {e}"))))?;
                 let program_sha = synsema_stdlib::attest::current_program_sha().map(|s| synsema_core::bytesutil::hex_encode(&s));
                 let config_sha = attested_identity.as_ref().map(|id| synsema_core::bytesutil::hex_encode(&id.config_sha));
                 synsema_stdlib::sealed::install_serve_receipts(
-                    auditor,
+                    auditor.clone(),
                     overrides.sealed_bytes.unwrap_or(synsema_stdlib::sealed::DEFAULT_SEALED_BYTES),
                     key,
                     program_sha,
@@ -4963,6 +4964,7 @@ fn serve_inner(source: &str, filename: &str, secure: bool, overrides: ServeOverr
             },
             // Los llena `build_attested_identity` con los drivers elegidos (T4).
             drivers: Vec::new(),
+            receipt_signer: None,
             // v0.6.58 (§13, D-15, R11): los paquetes del programa entran en `config_sha`.
             modules: match synsema_core::modtable::table_for(source, filename) {
                 Ok(t) => {
@@ -4974,7 +4976,8 @@ fn serve_inner(source: &str, filename: &str, secure: bool, overrides: ServeOverr
                 Err(e) => return RunResult { success: false, output: Vec::new(), errors: vec![format!("Runtime error: {}", e)], ..Default::default() },
             },
         };
-        match synsema_stdlib::attest::build_attested_identity(source, filename, config)
+        let sign_hybrid_receipts = overrides.auditor.as_ref().is_some_and(|key| key.is_hybrid());
+        match synsema_stdlib::attest::build_attested_identity_for_receipts(source, filename, config, sign_hybrid_receipts)
             .and_then(synsema_stdlib::attest::install_attested_identity)
         {
             Ok(()) => {}

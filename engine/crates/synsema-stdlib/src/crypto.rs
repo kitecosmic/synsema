@@ -30,6 +30,9 @@ use synsema_capabilities::model::{Capability, CapabilitySet, CapabilityType};
 use synsema_core::interpreter::{Control, Interpreter, RuntimeError};
 use synsema_core::types::{syn_bytes, syn_map, syn_secret_bytes, SynValue};
 
+#[cfg(feature = "post-quantum")]
+mod post_quantum;
+
 fn err(msg: impl Into<String>) -> Control {
     Control::Error(RuntimeError::new(msg))
 }
@@ -330,6 +333,8 @@ fn b_aes_gcm_decrypt(args: &[SynValue]) -> Result<SynValue, Control> {
 }
 
 pub fn register_crypto_builtins(interp: &Interpreter, caps: Rc<RefCell<CapabilitySet>>) {
+    #[cfg(feature = "post-quantum")]
+    post_quantum::register(interp, &caps);
     {
         let caps = caps.clone();
         interp.register_builtin("ecdh_keypair", -1, Rc::new(move |_i, a, _l| b_ecdh_keypair(&caps, a)));

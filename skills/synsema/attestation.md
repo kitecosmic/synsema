@@ -244,6 +244,12 @@ a hardened configuration and then serve a loose one. The client recomputes
 carries `"mock": true`, and announces `format: "mock"` — the development driver never claims to be a
 platform.
 
+With a native `post-quantum` build and a v2 auditor key, `serve --attested`
+generates an additional ML-DSA-65 receipt signer in the server process. The
+platform evidence binds its public key through `config.receipt_signer`. The
+TLS identity remains P-256. For the offline verification flags and trust
+policy, see [sealed receipts](observability.md).
+
 ## `run --attest`
 
 ```bash

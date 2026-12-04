@@ -700,19 +700,21 @@ fn establish(
         // T9: con `attested`, el handshake registra la SPKI y el identity se verifica por esta
         // misma conexión ANTES del upgrade.
         use crate::http_common::TlsCheck;
-        let recorder = matches!(dial.tls_check, Some(TlsCheck::Attested(_))).then(|| Arc::new(crate::http::RecordingSpki::new()));
+        let builder = crate::tls_policy::client_builder().map_err(|e| err(format!("ws_connect: {e}")))?;
+        let sig_algs = builder.crypto_provider().signature_verification_algorithms;
+        let recorder = matches!(dial.tls_check, Some(TlsCheck::Attested(_))).then(|| Arc::new(crate::http::RecordingSpki::new(sig_algs)));
         let config = match (&dial.tls_check, &recorder) {
-            (Some(TlsCheck::Pin(pin)), _) => rustls::ClientConfig::builder()
+            (Some(TlsCheck::Pin(pin)), _) => builder
                 .dangerous()
-                .with_custom_certificate_verifier(Arc::new(crate::http::PinnedSpki::new(pin)))
+                .with_custom_certificate_verifier(Arc::new(crate::http::PinnedSpki::new(pin, sig_algs)))
                 .with_no_client_auth(),
-            (Some(TlsCheck::Attested(_)), Some(r)) => rustls::ClientConfig::builder()
+            (Some(TlsCheck::Attested(_)), Some(r)) => builder
                 .dangerous()
                 .with_custom_certificate_verifier(r.clone())
                 .with_no_client_auth(),
             _ => {
                 let roots = crate::http::root_cert_store().map_err(|e| err(format!("ws_connect: {}", e)))?;
-                rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth()
+                builder.with_root_certificates(roots).with_no_client_auth()
             }
         };
         let server_name: rustls::pki_types::ServerName<'static> = dial
@@ -782,6 +784,9 @@ fn establish(
         .map(|s| s.to_string());
 
     // Handshake completo sobre el socket bloqueante → ahora a mio (no-bloqueante).
+    if let StreamKind::TlsStd(stream) = &socket.get_ref().inner {
+        crate::tls_policy::report_negotiated("WSS client", &stream.conn);
+    }
     socket.get_mut().promote_to_mio()?;
     Ok((socket, negotiated, attested))
 }

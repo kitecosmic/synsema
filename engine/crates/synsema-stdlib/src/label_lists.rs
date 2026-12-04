@@ -110,6 +110,12 @@ pub const LABEL_PURE_BUILTINS: &[&str] = &[
     // TIEMPO que la spec declara NO cubierto)
     "arg", "args", "date_parts", "flush", "format_time", "now", "parse_time", "platform", "push_vapid_keys",
     "random", "random_bytes", "random_int", "sleep", "steps", "token",
+    #[cfg(feature = "post-quantum")]
+    "ml_kem_768_keypair",
+    #[cfg(feature = "post-quantum")]
+    "ml_kem_768_encapsulate",
+    #[cfg(feature = "post-quantum")]
+    "ml_dsa_65_keypair",
     // Firma y custodia: escriben una entrada de AUDIT (nombre de la clave y ubicación, ambos públicos) pero el
     // material y el resultado se quedan DENTRO del programa — la firma de un dato privado sale privada por el
     // despacho genérico, y publicarla exige pasar por un sumidero o un `declassify`
@@ -117,6 +123,8 @@ pub const LABEL_PURE_BUILTINS: &[&str] = &[
     "hd_derive", "http_sign", "keystore_export", "keystore_import", "mnemonic_from_entropy",
     "mnemonic_generate", "mnemonic_to_entropy", "mnemonic_to_seed", "rsa_sign_sha256", "schnorr_pubkey",
     "schnorr_sign", "secp256k1_pubkey", "secp256k1_recover", "secp256k1_sign", "wif_import",
+    #[cfg(feature = "post-quantum")]
+    "ml_dsa_65_sign",
     // Identidad atestada y verificación de documentos: leen lo que el propio proceso publica; `attestation_key`
     // Devuelve un secret SELLADO  que sólo consumen firma y ECDH con la clave propia
     "attestation_document", "attestation_key", "attestation_verify",
@@ -145,6 +153,10 @@ pub const LABEL_PURE_BUILTINS: &[&str] = &[
     "canonical_json", "captoken_mint", "captoken_verify", "capture", "cbrt", "ceil", "clamp", "complex", "conj",
     "constant_time_eq", "contains", "cos", "cosh", "csv_encode", "csv_parse", "decimal", "decode", "degrees",
     "det", "dot", "ecdh_keypair", "ecdh_public", "ecdh_shared_secret", "ecdsa_p256_verify", "ed25519_verify", "eig",
+    #[cfg(feature = "post-quantum")]
+    "ml_kem_768_decapsulate",
+    #[cfg(feature = "post-quantum")]
+    "ml_dsa_65_verify",
     "eip191_digest", "eip712_digest", "ends_with", "enumerate", "erf", "erfc", "eth_address", "exp", "eye",
     "factorial", "fail", "flatten", "float", "floor", "fmt", "full", "gamma", "gaussian_noise", "gcd",
     "groth16_verify", "hash", "hash160", "histogram", "hkdf_sha256", "hmac_sha256", "http_signature_verify", "hypot",

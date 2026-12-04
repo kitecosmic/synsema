@@ -1430,6 +1430,8 @@ pub struct AttestConfig {
     /// v0.6.58 (§13, D-15, R11): los paquetes del programa (`{"direct", "packages"}`), o `None`
     /// sin paquetes (y entonces la clave no va: `config_sha` no cambia para un programa sin ellos).
     pub modules: Option<serde_json::Value>,
+    /// Clave pública ML-DSA exclusiva de los recibos v2 de esta instancia.
+    pub receipt_signer: Option<String>,
 }
 
 impl AttestConfig {
@@ -1452,14 +1454,18 @@ impl AttestConfig {
             Some(m) => format!(",\"modules\":{}", m),
             None => String::new(),
         };
+        let receipt_signer = self.receipt_signer.as_ref()
+            .map(|key| format!(",\"receipt_signer\":{}", q(key)))
+            .unwrap_or_default();
         format!(
-            "{{\"ceiling\":{},\"drivers\":{},\"engine\":{},\"labels\":{}{},\"profile\":{},\"tls_key\":{}}}",
+            "{{\"ceiling\":{},\"drivers\":{},\"engine\":{},\"labels\":{}{},\"profile\":{}{},\"tls_key\":{}}}",
             ceiling,
             drivers,
             q(engine_version()),
             self.labels,
             modules,
             q(self.profile),
+            receipt_signer,
             q(self.tls_key)
         )
     }
@@ -1489,6 +1495,8 @@ pub struct AttestedIdentity {
     pub config: AttestConfig,
     pub config_sha: [u8; 32],
     pub report_data: [u8; 32],
+    #[cfg(feature = "post-quantum")]
+    pub(crate) receipt_signer: Option<Arc<crate::sealed::receipt_signature::Signer>>,
     /// El documento del PRIMER driver (los campos de arriba del JSON, para no romper clientes).
     pub attestation: AttestResult,
     /// Todos los documentos, uno por driver y en orden (el primero es `attestation`).
@@ -1604,21 +1612,42 @@ pub type DriverFn<'a> = (&'static str, &'a dyn Fn(&AttestRequest) -> Result<Atte
 /// Genera el par P-256 desde OsRng y pide la attestation a CADA driver elegido con
 /// `report_data = sha256(spki ‖ program_sha ‖ config_sha)`. Falla uno → el servidor no arranca.
 pub fn build_attested_identity(source: &str, filename: &str, config: AttestConfig) -> Result<AttestedIdentity, String> {
+    build_attested_identity_for_receipts(source, filename, config, false)
+}
+
+pub fn build_attested_identity_for_receipts(source: &str, filename: &str, config: AttestConfig, sign_hybrid_receipts: bool) -> Result<AttestedIdentity, String> {
     let drivers = select_drivers().map_err(|e| format!("serve --attested: {}", e))?;
     let calls: Vec<Box<dyn Fn(&AttestRequest) -> Result<AttestResult, String>>> =
         drivers.iter().map(|d| -> Box<dyn Fn(&AttestRequest) -> Result<AttestResult, String>> { let d = *d; Box::new(move |r| attest_with_driver(d, r)) }).collect();
     let list: Vec<DriverFn<'_>> = drivers.iter().zip(calls.iter()).map(|(d, c)| (d.name(), c.as_ref())).collect();
-    build_attested_identity_with(source, filename, config, &list)
+    build_attested_identity_with_receipts(source, filename, config, &list, sign_hybrid_receipts)
 }
 
 /// [`build_attested_identity`] con los drivers dados (los tests inyectan drivers falsos).
 /// `config.drivers` se reemplaza por sus nombres, así entra en `config_sha`.
-pub fn build_attested_identity_with(source: &str, filename: &str, mut config: AttestConfig, drivers: &[DriverFn<'_>]) -> Result<AttestedIdentity, String> {
+pub fn build_attested_identity_with(source: &str, filename: &str, config: AttestConfig, drivers: &[DriverFn<'_>]) -> Result<AttestedIdentity, String> {
+    build_attested_identity_with_receipts(source, filename, config, drivers, false)
+}
+
+fn build_attested_identity_with_receipts(source: &str, filename: &str, mut config: AttestConfig, drivers: &[DriverFn<'_>], sign_hybrid_receipts: bool) -> Result<AttestedIdentity, String> {
     use p256::elliptic_curve::sec1::ToSec1Point;
     if drivers.is_empty() {
         return Err("serve --attested: no attestation driver".to_string());
     }
     config.drivers = drivers.iter().map(|(n, _)| *n).collect();
+    config.receipt_signer = None;
+    #[cfg(feature = "post-quantum")]
+    let receipt_signer = if sign_hybrid_receipts {
+        let signer = Arc::new(crate::sealed::receipt_signature::Signer::generate()?);
+        config.receipt_signer = Some(signer.public());
+        Some(signer)
+    } else {
+        None
+    };
+    #[cfg(not(feature = "post-quantum"))]
+    if sign_hybrid_receipts {
+        return Err("attested ML-DSA receipt signing requires the post-quantum feature".to_string());
+    }
     let program_sha = program_sha(source, filename).map_err(|e| format!("serve --attested: cannot hash the program: {}", e))?;
     let mut scalar = None;
     for _ in 0..16 {
@@ -1654,7 +1683,12 @@ pub fn build_attested_identity_with(source: &str, filename: &str, mut config: At
     let attestation = attestations[0].clone();
     // El vencimiento con lo que se pueda leer; `spawn_renewal` exige después que se lea todo.
     let expires_at = attestations.iter().filter_map(|r| document_window(r).ok().flatten()).map(|(_, na)| na).min();
-    Ok(AttestedIdentity { private_scalar, pkcs8_der, spki_der, program_sha, config, config_sha, report_data, attestation, attestations, expires_at })
+    Ok(AttestedIdentity {
+        private_scalar, pkcs8_der, spki_der, program_sha, config, config_sha, report_data,
+        #[cfg(feature = "post-quantum")]
+        receipt_signer,
+        attestation, attestations, expires_at,
+    })
 }
 
 /// Certificado TLS autofirmado (DER) emitido con LA MISMA clave P-256 de la identidad: el
@@ -1723,6 +1757,8 @@ fn replace_attestations(attestations: Vec<AttestResult>, expires_at: Option<i64>
         config: cur.config.clone(),
         config_sha: cur.config_sha,
         report_data: cur.report_data,
+        #[cfg(feature = "post-quantum")]
+        receipt_signer: cur.receipt_signer.clone(),
         attestation: attestations[0].clone(),
         attestations,
         expires_at,
@@ -2362,7 +2398,53 @@ mod tests {
     }
 
     fn test_config() -> AttestConfig {
-        AttestConfig { labels: true, ceiling: None, tls_key: "attested", profile: "native", drivers: vec!["mock"], modules: None }
+        AttestConfig { labels: true, ceiling: None, tls_key: "attested", profile: "native", drivers: vec!["mock"], modules: None, receipt_signer: None }
+    }
+
+    #[test]
+    #[cfg(feature = "post-quantum")]
+    fn attested_ml_dsa_receipt_binds_the_signer_to_this_instance() {
+        use crate::attested_client::{verify_receipt_identity, AttestedSpec};
+        use crate::sealed::{self, AuditorPublicKey, ReceiptContext, RunKey};
+
+        let source = "print(1)\n";
+        let (identity, other) = with_env(MOCK_ON, || {
+            let make = || build_attested_identity_for_receipts(source, "p.syn", test_config(), true).unwrap();
+            (make(), make())
+        });
+        let spec = AttestedSpec {
+            program_sha: hex_encode(&identity.program_sha),
+            formats: vec!["mock".to_string()],
+            measurements: Vec::new(),
+            now: None,
+        };
+        let evidence = identity.json();
+        let verified = verify_receipt_identity(evidence.to_string().as_bytes(), &spec).unwrap();
+        let (private, public) = sealed::generate_hybrid_keypair().unwrap();
+        let auditor = AuditorPublicKey::parse(&public).unwrap();
+        let key = RunKey::from_attested_identity(&identity).unwrap();
+        let receipt = sealed::build_receipt(&synsema_core::sealed::RunLog::new(4096), &ReceiptContext {
+            auditor: &auditor,
+            key: &key,
+            program_sha: Some(hex_encode(&identity.program_sha)),
+            config_sha: Some(hex_encode(&identity.config_sha)),
+            trusted: None,
+            started: None,
+            modules: None,
+        }).unwrap();
+        assert!(sealed::verify_attested_receipt(&receipt, &verified).is_ok());
+        assert!(sealed::open_attested_receipt(&receipt, &private, &verified).is_ok());
+        let other_verified = verify_receipt_identity(other.json_text().as_bytes(), &spec).unwrap();
+        assert!(sealed::verify_attested_receipt(&receipt, &other_verified).is_err());
+
+        let mut swapped = evidence;
+        let mut forged_config = identity.config.clone();
+        forged_config.receipt_signer = other.config.receipt_signer.clone();
+        swapped["config"] = forged_config.json();
+        swapped["config_sha"] = serde_json::json!(hex_encode(&forged_config.sha()));
+        assert!(verify_receipt_identity(swapped.to_string().as_bytes(), &spec).is_err());
+        let expired = AttestedSpec { now: Some(4_102_444_800), ..spec };
+        assert!(verify_receipt_identity(identity.json_text().as_bytes(), &expired).is_err());
     }
 
     #[test]
@@ -2606,8 +2688,10 @@ mod tests {
         }
         let (a, b) = (|r: &AttestRequest| doc("tsm", r), |r: &AttestRequest| doc("nitro-tpm", r));
         let drivers: Vec<DriverFn<'_>> = vec![("tsm", &a), ("nitro-tpm", &b)];
-        let id = build_attested_identity_with("print(1)\n", "p.syn", test_config(), &drivers).unwrap();
+        let id = build_attested_identity_with_receipts("print(1)\n", "p.syn", test_config(), &drivers, cfg!(feature = "post-quantum")).unwrap();
         let (spki, binding) = (id.spki_der.clone(), id.report_data);
+        #[cfg(feature = "post-quantum")]
+        let signer = id.receipt_signer.clone().unwrap();
         if install_attested_identity(id).is_err() {
             return; // otra prueba del proceso ya instaló una identidad: no se pisa.
         }
@@ -2648,6 +2732,8 @@ mod tests {
         assert_ne!(cur.attestations[1].document, first, "renovado antes de vencer");
         assert_eq!(cur.spki_der, spki, "misma clave");
         assert_eq!(cur.report_data, binding, "mismo binding");
+        #[cfg(feature = "post-quantum")]
+        assert!(Arc::ptr_eq(&signer, cur.receipt_signer.as_ref().unwrap()));
         assert!(cur.attestations.iter().all(|r| r.report_data == binding.to_vec()));
         assert_eq!(cur.json()["documents"][1]["document"], b64_encode(&cur.attestations[1].document), "el JSON publicado es el vigente");
         // El driver empieza a fallar: se cierra recién cuando vence lo vigente.

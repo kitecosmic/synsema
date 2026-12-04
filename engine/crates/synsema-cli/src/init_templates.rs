@@ -270,6 +270,14 @@ pub const ENV_EXAMPLE: &str = r#"# Config del proyecto — Synsema auto-carga el
 # cola. Los extra se retiran apenas se vacia la cola. 0 = sin hilos extra (default 256):
 # SYNSEMA_SERVE_MAX_WAITING=256
 
+# TLS del host. Con el binario compilado con post-quantum, prefer-hybrid intenta
+# X25519MLKEM768 y require-hybrid exige ese grupo y TLS 1.3. Exportar en el
+# entorno del proceso. El default classic conserva la compatibilidad.
+# SYNSEMA_TLS_KX=classic
+# require-ml-dsa exige TLS 1.3 hibrido y certificados ML-DSA configurados a mano.
+# SYNSEMA_TLS_AUTH=default
+# SYNSEMA_TLS_LOG_NEGOTIATION=0
+
 # Hilos de `matmul` (default: los nucleos de la maquina; bajo `serve`, nucleos / workers;
 # en `parallel_map` cada worker usa su parte). Los hilos no cambian los bits del resultado
 # en x86-64 con AVX2+FMA o AVX-512. Vale tambien fuera de `serve` (run, test, cron):
@@ -350,6 +358,10 @@ pub const ENV_EXAMPLE: &str = r#"# Config del proyecto — Synsema auto-carga el
 # Bytes del texto plano del sobre (por defecto 65536). Lo que no entra se corta ADENTRO y se
 # cuenta; el tamano de afuera no cambia nunca:
 # SYNSEMA_RECEIPT_SEALED_BYTES=65536
+
+# Firma ML-DSA opcional de recibos v2. Exportar en el entorno del proceso.
+# Crear la clave con synsema receipt signer-keygen --out receipt-signer.key.
+# SYNSEMA_RECEIPT_SIGNER_KEY_FILE=receipt-signer.key
 
 # ══ Modulos por nombre — `use "nombre"` y `synsema get` ══
 # Estas dos se leen del ENTORNO del proceso (el shell, el servicio, el contenedor), NO de este

@@ -509,6 +509,19 @@ when v == nothing
     give fail(401, "sign in failed")               -- never say why
 ```
 
+## Post-quantum cryptography
+
+Build the native CLI with `cargo build --locked --manifest-path engine/Cargo.toml -p synsema-cli --features post-quantum`. This Cargo feature controls builtin availability. The standard release binaries omit it.
+
+- `ml_kem_768_keypair()` → `{private, public}`. The private key is a secret and the public key is bytes.
+- `ml_kem_768_encapsulate(public)` → `{ciphertext, shared_secret}`. The ciphertext is bytes and the shared secret is a secret.
+- `ml_kem_768_decapsulate(private, ciphertext)` → shared secret.
+- `ml_dsa_65_keypair()` → `{private, public}` with a PKCS#8 private secret and a raw public key in bytes.
+- `ml_dsa_65_sign(private, message)` → signature bytes. It checks `sign("<secret name>")` and writes a signing audit entry. For a generated key, use `require sign("ml_dsa_65_keypair.private")`.
+- `ml_dsa_65_verify(public, message, signature)` → bool. The public key, message and signature are bytes.
+
+Both key generators, encapsulation and signing require `random`. See [agent credentials](../../examples/post_quantum_agents/README.md) for a detached JWS example, [serve.md](serve.md) for TLS, and [observability.md](observability.md) for sealed receipts.
+
 ## Identity documents — `did:key`, canonical JSON, signed documents, receipts (v0.6.28+)
 
 Portable identity for agents and servers without a registry: a key IS an identifier (`did:key`),
@@ -534,7 +547,7 @@ document_verify(signed, did)                           -- {verified: true, ...} 
 let r be receipt({"sign": k, "verification_method": vm, "result": answer})   -- what this unit did, signed
 ```
 
-**Sealed receipts for an auditor** (v0.6.46+, CLI flags, not a builtin): `--auditor <X25519 public key>` / `SYNSEMA_AUDITOR_KEY`, `synsema receipt keygen|verify|open`, `synsema run --replay` — with `--labels`, `reveal`/`sign`/wallet ops in a private branch run and go into a fixed-size envelope only the auditor opens. Everything in [observability.md](observability.md) § Sealed receipts.
+**Sealed receipts for an auditor** (v0.6.46+, CLI flags): `--auditor <auditor public key>` / `SYNSEMA_AUDITOR_KEY`, `synsema receipt keygen|verify|open`, `synsema run --replay`. With `--labels`, `reveal`/`sign`/wallet ops in a private branch run and go into a fixed-size envelope only the auditor opens. A native build with `post-quantum` also supports experimental hybrid encryption through `receipt keygen --hybrid`. See [observability.md](observability.md) § Sealed receipts.
 
 ### Lineage — a result you can prove (v0.6.29+)
 The **engine** (not your program) records every piece of data the program reads from outside, in order. You cannot add, edit or drop an entry.

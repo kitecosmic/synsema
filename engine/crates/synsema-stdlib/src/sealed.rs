@@ -17,8 +17,18 @@ use hpke::{Deserializable, Kem as _, OpModeR, OpModeS, Serializable};
 
 use synsema_core::bytesutil::{b64url_decode, b64url_encode};
 
+#[cfg(feature = "post-quantum")]
+mod hybrid;
+#[cfg(feature = "post-quantum")]
+pub(crate) mod receipt_signature;
+
 /// El nombre de la suite, tal cual va en el header del recibo.
 pub const SUITE: &str = "HPKE-Base-X25519-SHA256-AES128GCM";
+pub const HYBRID_SUITE: &str = "HPKE-Base-XWing-SHA256-AES256GCM";
+pub const SIGNER_KEY_FILE_ENV: &str = "SYNSEMA_RECEIPT_SIGNER_KEY_FILE";
+const HYBRID_ENC_BYTES: usize = 1120;
+const HYBRID_PUBLIC_BYTES: usize = 1216;
+const GCM_TAG_BYTES: usize = 16;
 /// El `info` de HPKE: separa este uso de cualquier otro sobre a la misma clave.
 pub const INFO: &[u8] = b"synsema-receipt-v1";
 /// El tamaño del texto plano por defecto (`SYNSEMA_RECEIPT_SEALED_BYTES`).
@@ -52,27 +62,30 @@ impl Envelope {
     }
 }
 
-/// El RNG de HPKE (los traits de `rand_core` 0.9 que re-exporta la crate) sobre una función que
+/// El RNG de HPKE sobre una función que
 /// llena bytes: la entropía del SO en el uso real, bytes fijos en el test de los vectores.
 struct FillRng<F: FnMut(&mut [u8])>(F);
 
-impl<F: FnMut(&mut [u8])> hpke::rand_core::RngCore for FillRng<F> {
-    fn next_u32(&mut self) -> u32 {
+impl<F: FnMut(&mut [u8])> hpke::rand_core::TryRng for FillRng<F> {
+    type Error = std::convert::Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
         let mut b = [0u8; 4];
         (self.0)(&mut b);
-        u32::from_le_bytes(b)
+        Ok(u32::from_le_bytes(b))
     }
-    fn next_u64(&mut self) -> u64 {
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
         let mut b = [0u8; 8];
         (self.0)(&mut b);
-        u64::from_le_bytes(b)
+        Ok(u64::from_le_bytes(b))
     }
-    fn fill_bytes(&mut self, dst: &mut [u8]) {
-        (self.0)(dst)
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        (self.0)(dst);
+        Ok(())
     }
 }
 
-impl<F: FnMut(&mut [u8])> hpke::rand_core::CryptoRng for FillRng<F> {}
+impl<F: FnMut(&mut [u8])> hpke::rand_core::TryCryptoRng for FillRng<F> {}
 
 fn os_fill(buf: &mut [u8]) {
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, buf);
@@ -94,19 +107,93 @@ pub fn parse_auditor_key(b64: &str) -> Result<[u8; 32], String> {
 
 /// Un par de claves nuevo para un auditor: `(privada, pública)` en base64url.
 pub fn generate_keypair() -> (String, String) {
-    let (sk, pk) = X25519HkdfSha256::gen_keypair(&mut FillRng(os_fill));
+    let (sk, pk) = X25519HkdfSha256::gen_keypair_with_rng(&mut FillRng(os_fill));
     (b64url_encode(&sk.to_bytes()), b64url_encode(&pk.to_bytes()))
 }
 
-fn seal_with<F: FnMut(&mut [u8])>(pk: &[u8; 32], content: &[u8], size: usize, aad: &[u8], rng: F) -> Result<Envelope, String> {
+#[derive(Clone, Debug)]
+pub struct AuditorPublicKey(AuditorKey);
+
+#[derive(Clone, Debug)]
+enum AuditorKey {
+    Classic([u8; 32]),
+    #[cfg(feature = "post-quantum")]
+    Hybrid(Box<[u8]>),
+}
+
+impl From<[u8; 32]> for AuditorPublicKey {
+    fn from(bytes: [u8; 32]) -> Self {
+        Self(AuditorKey::Classic(bytes))
+    }
+}
+
+impl AuditorPublicKey {
+    pub fn is_hybrid(&self) -> bool {
+        self.format() == ReceiptFormat::V2
+    }
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let Some(encoded) = text.trim().strip_prefix("v2:") else {
+            return parse_auditor_key(text).map(Self::from);
+        };
+        #[cfg(feature = "post-quantum")]
+        {
+            let key = b64url_decode(encoded).map_err(|_| "the X-Wing auditor public key is not base64url")?;
+            hybrid::validate_public(&key)?;
+            Ok(Self(AuditorKey::Hybrid(key.into_boxed_slice())))
+        }
+        #[cfg(not(feature = "post-quantum"))]
+        {
+            let _ = encoded;
+            Err("hybrid receipts require a build with the post-quantum feature".to_string())
+        }
+    }
+
+    fn format(&self) -> ReceiptFormat {
+        match self.0 {
+            AuditorKey::Classic(_) => ReceiptFormat::V1,
+            #[cfg(feature = "post-quantum")]
+            AuditorKey::Hybrid(_) => ReceiptFormat::V2,
+        }
+    }
+
+    fn encoded(&self) -> String {
+        match &self.0 {
+            AuditorKey::Classic(key) => b64url_encode(key),
+            #[cfg(feature = "post-quantum")]
+            AuditorKey::Hybrid(key) => format!("v2:{}", b64url_encode(key)),
+        }
+    }
+
+    fn seal(&self, content: &[u8], size: usize, aad: &[u8]) -> Result<Vec<u8>, String> {
+        match &self.0 {
+            AuditorKey::Classic(key) => seal_fixed(key, content, size, aad).map(|env| env.to_bytes()),
+            #[cfg(feature = "post-quantum")]
+            AuditorKey::Hybrid(key) => hybrid::seal(key, content, size, aad),
+        }
+    }
+}
+
+pub fn generate_hybrid_keypair() -> Result<(String, String), String> {
+    #[cfg(feature = "post-quantum")]
+    { Ok(hybrid::keypair()) }
+    #[cfg(not(feature = "post-quantum"))]
+    { Err("hybrid receipts require a build with the post-quantum feature".to_string()) }
+}
+
+fn pack_plaintext(content: &[u8], size: usize) -> Result<Vec<u8>, String> {
     if size < LEN_PREFIX || content.len() > size - LEN_PREFIX {
         return Err(format!("sealed content of {} bytes does not fit in {} (the engine truncates before sealing)", content.len(), size));
     }
-    let pk = <X25519HkdfSha256 as hpke::Kem>::PublicKey::from_bytes(pk).map_err(|_| "the auditor key is not a valid X25519 public key".to_string())?;
     let mut plain = vec![0u8; size];
     plain[..LEN_PREFIX].copy_from_slice(&(content.len() as u32).to_be_bytes());
     plain[LEN_PREFIX..LEN_PREFIX + content.len()].copy_from_slice(content);
-    let (enc, ct) = hpke::single_shot_seal::<AesGcm128, HkdfSha256, X25519HkdfSha256, _>(&OpModeS::Base, &pk, INFO, &plain, aad, &mut FillRng(rng))
+    Ok(plain)
+}
+
+fn seal_with<F: FnMut(&mut [u8])>(pk: &[u8; 32], content: &[u8], size: usize, aad: &[u8], rng: F) -> Result<Envelope, String> {
+    let plain = zeroize::Zeroizing::new(pack_plaintext(content, size)?);
+    let pk = <X25519HkdfSha256 as hpke::Kem>::PublicKey::from_bytes(pk).map_err(|_| "the auditor key is not a valid X25519 public key".to_string())?;
+    let (enc, ct) = hpke::single_shot_seal_with_rng::<AesGcm128, HkdfSha256, X25519HkdfSha256>(&OpModeS::Base, &pk, INFO, &plain, aad, &mut FillRng(rng))
         .map_err(|e| format!("sealing the receipt failed: {:?}", e))?;
     let mut e = [0u8; 32];
     e.copy_from_slice(&enc.to_bytes());
@@ -125,6 +212,10 @@ pub fn open_fixed(sk: &[u8], env: &Envelope, aad: &[u8]) -> Result<Vec<u8>, Stri
     let enc = <X25519HkdfSha256 as hpke::Kem>::EncappedKey::from_bytes(&env.enc).map_err(|_| "the envelope's encapsulated key is not valid".to_string())?;
     let plain = hpke::single_shot_open::<AesGcm128, HkdfSha256, X25519HkdfSha256>(&OpModeR::Base, &sk, &enc, INFO, &env.ct, aad)
         .map_err(|_| "the envelope does not open with this key (wrong key, or the envelope or the header was changed)".to_string())?;
+    unpack_plaintext(&zeroize::Zeroizing::new(plain))
+}
+
+fn unpack_plaintext(plain: &[u8]) -> Result<Vec<u8>, String> {
     if plain.len() < LEN_PREFIX {
         return Err("the envelope's plaintext is shorter than its length prefix".to_string());
     }
@@ -146,6 +237,14 @@ use synsema_core::sealed::{RunLog, SharedLog};
 
 /// El dominio de la cadena y de la firma.
 pub const DOMAIN: &str = "synsema-receipt-v1";
+
+fn receipt_domain(header: &Value) -> &'static [u8] {
+    if header.get("v").and_then(Value::as_u64) == Some(2) {
+        b"synsema-receipt-v2"
+    } else {
+        DOMAIN.as_bytes()
+    }
+}
 /// El tope de `SYNSEMA_RECEIPT_SEALED_BYTES`: el sobre viaja entero en el recibo.
 pub const MAX_SEALED_BYTES: usize = 16 * 1024 * 1024;
 
@@ -209,6 +308,8 @@ pub fn new_run_log(capacity: usize) -> SharedLog {
 pub struct RunKey {
     sk: RunSigner,
     pub identity: &'static str,
+    #[cfg(feature = "post-quantum")]
+    receipt_signer: Option<std::sync::Arc<receipt_signature::Signer>>,
 }
 
 enum RunSigner {
@@ -220,17 +321,63 @@ impl RunKey {
     pub fn ephemeral() -> RunKey {
         let mut seed = [0u8; 32];
         os_fill(&mut seed);
-        RunKey { sk: RunSigner::Ed25519(ed25519_dalek::SigningKey::from_bytes(&seed)), identity: "ephemeral" }
+        Self::new(RunSigner::Ed25519(ed25519_dalek::SigningKey::from_bytes(&seed)), "ephemeral")
     }
 
     pub fn from_identity_seed(seed: &[u8; 32]) -> RunKey {
-        RunKey { sk: RunSigner::Ed25519(ed25519_dalek::SigningKey::from_bytes(seed)), identity: "identity" }
+        Self::new(RunSigner::Ed25519(ed25519_dalek::SigningKey::from_bytes(seed)), "identity")
     }
 
     /// El escalar P-256 de la identidad atestada de `serve --attested`.
     pub fn from_attested_scalar(scalar: &[u8]) -> Result<RunKey, String> {
         let sk = p256::ecdsa::SigningKey::from_slice(scalar).map_err(|_| "the attested key is not a valid P-256 scalar".to_string())?;
-        Ok(RunKey { sk: RunSigner::P256(sk), identity: "attested" })
+        Ok(Self::new(RunSigner::P256(sk), "attested"))
+    }
+
+    pub fn from_attested_identity(identity: &crate::attest::AttestedIdentity) -> Result<RunKey, String> {
+        let key = Self::from_attested_scalar(&identity.private_scalar)?;
+        #[cfg(feature = "post-quantum")]
+        let key = Self { receipt_signer: identity.receipt_signer.clone(), ..key };
+        Ok(key)
+    }
+
+    fn new(sk: RunSigner, identity: &'static str) -> Self {
+        Self {
+            sk,
+            identity,
+            #[cfg(feature = "post-quantum")]
+            receipt_signer: None,
+        }
+    }
+
+    pub fn with_configured_receipt_signer(self, auditor: &AuditorPublicKey) -> Result<Self, String> {
+        let Some(path) = std::env::var_os(SIGNER_KEY_FILE_ENV).filter(|value| !value.is_empty()) else {
+            return Ok(self);
+        };
+        if self.identity == "attested" {
+            return Err("an ML-DSA receipt signing key cannot be used with attestation yet".to_string());
+        }
+        if auditor.format() != ReceiptFormat::V2 {
+            return Err("an ML-DSA receipt signing key requires a v2 auditor public key".to_string());
+        }
+        #[cfg(feature = "post-quantum")]
+        {
+            let mut key = self;
+            key.receipt_signer = Some(std::sync::Arc::new(receipt_signature::Signer::from_file(&path)?));
+            Ok(key)
+        }
+        #[cfg(not(feature = "post-quantum"))]
+        {
+            let _ = path;
+            Err("ML-DSA receipt signing requires a build with the post-quantum feature".to_string())
+        }
+    }
+
+    pub fn has_receipt_signer(&self) -> bool {
+        #[cfg(feature = "post-quantum")]
+        { self.receipt_signer.is_some() }
+        #[cfg(not(feature = "post-quantum"))]
+        { false }
     }
 
     /// `Ed25519` o `P-256`, como va en `header.run_key.alg`.
@@ -261,6 +408,13 @@ impl RunKey {
     }
 }
 
+pub fn generate_receipt_signer_keypair() -> Result<(zeroize::Zeroizing<String>, String), String> {
+    #[cfg(feature = "post-quantum")]
+    { receipt_signature::keypair() }
+    #[cfg(not(feature = "post-quantum"))]
+    { Err("ML-DSA receipt signing requires a build with the post-quantum feature".to_string()) }
+}
+
 /// Verifica la firma de `msg` con la pública del header según su `alg`.
 fn verify_run_signature(alg: &str, pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), String> {
     const BAD: &str = "the receipt's signature does not verify (the header, the public part, the envelope or the root was changed)";
@@ -282,7 +436,7 @@ fn verify_run_signature(alg: &str, pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<
 
 /// Lo que el host sabe de la corrida y va al header.
 pub struct ReceiptContext<'a> {
-    pub auditor: [u8; 32],
+    pub auditor: &'a AuditorPublicKey,
     pub key: &'a RunKey,
     pub program_sha: Option<String>,
     pub config_sha: Option<String>,
@@ -315,7 +469,7 @@ fn merged(public: &[Value], sealed: &[(u64, Value)]) -> Vec<(bool, Value)> {
 /// `h_0 = sha256(DOMAIN ‖ jcs(header))`, `h_i = sha256(h_{i-1} ‖ tipo_i ‖ jcs(entrada_i))`, con
 /// `tipo` = `P` (pública) o `S` (sellada).
 fn chain_root(header: &Value, entries: &[(bool, Value)]) -> [u8; 32] {
-    let mut h = sha(&[DOMAIN.as_bytes(), jcs(header).as_bytes()].concat());
+    let mut h = sha(&[receipt_domain(header), jcs(header).as_bytes()].concat());
     for (sealed, e) in entries {
         let tag: &[u8] = if *sealed { b"S" } else { b"P" };
         h = Sha256::new().chain_update(h).chain_update(tag).chain_update(jcs(e).as_bytes()).finalize().into();
@@ -326,7 +480,7 @@ fn chain_root(header: &Value, entries: &[(bool, Value)]) -> [u8; 32] {
 /// Lo que firma la clave de la corrida: `DOMAIN ‖ sha256(jcs(header)) ‖ sha256(jcs(public)) ‖
 /// sha256(sobre) ‖ raíz`.
 fn signed_message(header: &Value, public: &Value, sealed: &[u8], root: &[u8; 32]) -> Vec<u8> {
-    let mut m = DOMAIN.as_bytes().to_vec();
+    let mut m = receipt_domain(header).to_vec();
     m.extend_from_slice(&sha(jcs(header).as_bytes()));
     m.extend_from_slice(&sha(jcs(public).as_bytes()));
     m.extend_from_slice(&sha(sealed));
@@ -381,6 +535,10 @@ fn trusted_tool_sha(source: &str, templates: Option<&[(String, String)]>) -> [u8
 
 /// Arma el recibo sellado de la corrida que registró `log`.
 pub fn build_receipt(log: &RunLog, ctx: &ReceiptContext<'_>) -> Result<Value, String> {
+    let format = ctx.auditor.format();
+    if ctx.key.has_receipt_signer() && format != ReceiptFormat::V2 {
+        return Err("an ML-DSA receipt signing key requires a v2 auditor public key".to_string());
+    }
     let public_seq = parse_entries(&log.public);
     let public: Vec<Value> = public_seq.iter().map(|(_, e)| e.clone()).collect();
     // La posición de cada sellada, en públicas que la preceden.
@@ -392,8 +550,8 @@ pub fn build_receipt(log: &RunLog, ctx: &ReceiptContext<'_>) -> Result<Value, St
     let seed_raw = synsema_core::bytesutil::hex_decode(&seed).unwrap_or_default();
     let size = log.capacity();
     let mut header = json!({
-        "v": 1,
-        "suite": SUITE,
+        "v": format.version(),
+        "suite": format.suite(),
         "engine": crate::attest::engine_version(),
         // v0.6.57 (ítem 4): dónde corrió (público y firmado; en el AAD como el resto del header).
         "compute": crate::receipt::compute_json(),
@@ -402,7 +560,7 @@ pub fn build_receipt(log: &RunLog, ctx: &ReceiptContext<'_>) -> Result<Value, St
         "trusted": ctx.trusted,
         "started": ctx.started,
         "run_key": {"alg": ctx.key.alg(), "public": b64url_encode(&ctx.key.public_bytes()), "identity": ctx.key.identity},
-        "auditor": b64url_encode(&ctx.auditor),
+        "auditor": ctx.auditor.encoded(),
         "seed_sha256": hex_encode(&sha(&seed_raw)),
         "public_entries": public.len(),
         "sealed_bytes": size,
@@ -410,6 +568,10 @@ pub fn build_receipt(log: &RunLog, ctx: &ReceiptContext<'_>) -> Result<Value, St
     // v0.6.58 (§13, R4): firmado como el resto del header. Sin paquetes no va.
     if let Some(m) = &ctx.modules {
         header["modules"] = m.clone();
+    }
+    #[cfg(feature = "post-quantum")]
+    if let Some(signer) = &ctx.key.receipt_signer {
+        header["pq_signer"] = json!(signer.public());
     }
     let public_v = Value::Array(public.clone());
     // Lo que no entra se corta ADENTRO y se cuenta: el tamaño de afuera no cambia nunca. El registro
@@ -464,22 +626,42 @@ pub fn build_receipt(log: &RunLog, ctx: &ReceiptContext<'_>) -> Result<Value, St
     }
     let kept = &sealed[..n_entries];
     let aad = sha(jcs(&header).as_bytes());
-    let env = seal_fixed(&ctx.auditor, jcs(&content).as_bytes(), size, &aad)?;
-    let env_bytes = env.to_bytes();
+    let env_bytes = ctx.auditor.seal(jcs(&content).as_bytes(), size, &aad)?;
     let root = chain_root(&header, &merged(&public, kept));
     let msg = signed_message(&header, &public_v, &env_bytes, &root);
     let sig = ctx.key.sign(&msg);
     let mut out = Map::new();
-    out.insert("synsema_receipt".into(), json!(1));
+    out.insert("synsema_receipt".into(), json!(format.version()));
     out.insert("header".into(), header);
     out.insert("public".into(), public_v);
     out.insert("sealed".into(), json!(b64url_encode(&env_bytes)));
     out.insert("root".into(), json!(hex_encode(&root)));
     out.insert("signature".into(), json!(b64url_encode(&sig)));
+    #[cfg(feature = "post-quantum")]
+    if let Some(signer) = &ctx.key.receipt_signer {
+        out.insert("pq_signature".into(), json!(b64url_encode(&signer.sign(&msg)?)));
+    }
     Ok(Value::Object(out))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReceiptFormat {
+    V1,
+    V2,
+}
+
+impl ReceiptFormat {
+    fn version(self) -> u64 {
+        match self { Self::V1 => 1, Self::V2 => 2 }
+    }
+
+    fn suite(self) -> &'static str {
+        match self { Self::V1 => SUITE, Self::V2 => HYBRID_SUITE }
+    }
+}
+
 struct Parts {
+    format: ReceiptFormat,
     header: Value,
     public: Value,
     env_bytes: Vec<u8>,
@@ -488,12 +670,33 @@ struct Parts {
 
 fn parts(receipt: &Value) -> Result<Parts, String> {
     let header = receipt.get("header").cloned().ok_or("not a sealed receipt: no header")?;
-    if receipt.get("synsema_receipt") != Some(&json!(1)) || header.get("v") != Some(&json!(1)) {
-        return Err("not a sealed receipt of version 1".to_string());
+    let format = match receipt.get("synsema_receipt").and_then(Value::as_u64) {
+        Some(1) => ReceiptFormat::V1,
+        Some(2) => ReceiptFormat::V2,
+        _ => return Err("unsupported sealed receipt version".to_string()),
+    };
+    if header.get("v").and_then(Value::as_u64) != Some(format.version())
+        || header.get("suite").and_then(Value::as_str) != Some(format.suite())
+    {
+        return Err("the receipt version and header suite do not agree".to_string());
     }
     let public = receipt.get("public").cloned().ok_or("not a sealed receipt: no public part")?;
     let env_bytes = b64url_decode(receipt.get("sealed").and_then(Value::as_str).ok_or("not a sealed receipt: no sealed part")?)
         .map_err(|e| format!("the sealed part is not base64url: {}", e))?;
+    if format == ReceiptFormat::V2 {
+        let auditor = hybrid_auditor_public(&header)?;
+        if auditor.len() != (HYBRID_PUBLIC_BYTES * 4).div_ceil(3)
+            || b64url_decode(auditor).map_or(true, |decoded| decoded.len() != HYBRID_PUBLIC_BYTES)
+        {
+            return Err("invalid hybrid receipt auditor public key".to_string());
+        }
+        let size = header.get("sealed_bytes").and_then(Value::as_u64)
+            .filter(|&n| (LEN_PREFIX as u64..=MAX_SEALED_BYTES as u64).contains(&n))
+            .ok_or("invalid hybrid receipt plaintext capacity")?;
+        if env_bytes.len() != HYBRID_ENC_BYTES + size as usize + GCM_TAG_BYTES {
+            return Err("the hybrid envelope length does not match its header".to_string());
+        }
+    }
     let root_hex = receipt.get("root").and_then(Value::as_str).ok_or("not a sealed receipt: no root")?;
     let root: [u8; 32] = synsema_core::bytesutil::hex_decode(root_hex)
         .ok()
@@ -506,7 +709,30 @@ fn parts(receipt: &Value) -> Result<Parts, String> {
         .map_err(|_| "the signature is not base64url")?;
     let msg = signed_message(&header, &public, &env_bytes, &root);
     verify_run_signature(alg, &pk, &msg, &sig)?;
-    Ok(Parts { header, public, env_bytes, root })
+    match (header.get("pq_signer"), receipt.get("pq_signature")) {
+        (None, None) => {}
+        (Some(public), Some(signature)) if format == ReceiptFormat::V2 => {
+            #[cfg(feature = "post-quantum")]
+            receipt_signature::verify(
+                public.as_str().ok_or("invalid ML-DSA receipt public key")?,
+                &msg,
+                signature.as_str().ok_or("invalid ML-DSA receipt signature encoding")?,
+            )?;
+            #[cfg(not(feature = "post-quantum"))]
+            {
+                let _ = (public, signature);
+                return Err("verifying this ML-DSA signature requires a build with the post-quantum feature".to_string());
+            }
+        }
+        _ => return Err("the receipt must have both a v2 ML-DSA signing key and its signature".to_string()),
+    }
+    Ok(Parts { format, header, public, env_bytes, root })
+}
+
+fn hybrid_auditor_public(header: &Value) -> Result<&str, String> {
+    header.get("auditor").and_then(Value::as_str)
+        .and_then(|key| key.strip_prefix("v2:"))
+        .ok_or_else(|| "the hybrid receipt does not name a v2 auditor public key".to_string())
 }
 
 /// Verifica la firma de un recibo sellado (lo puede hacer cualquiera, sin la privada del auditor).
@@ -515,14 +741,87 @@ pub fn verify_receipt(receipt: &Value) -> Result<Value, String> {
     Ok(parts(receipt)?.header)
 }
 
+pub fn verify_hybrid_receipt(receipt: &Value) -> Result<Value, String> {
+    verify_receipt_with_policy(receipt, true, None)
+}
+
+pub fn verify_receipt_with_policy(receipt: &Value, require_hybrid: bool, signer: Option<&str>) -> Result<Value, String> {
+    let p = parts(receipt)?;
+    check_policy(&p, require_hybrid, signer)?;
+    Ok(p.header)
+}
+
+pub fn verify_attested_receipt(receipt: &Value, identity: &crate::attested_client::VerifiedReceiptIdentity) -> Result<Value, String> {
+    let p = parts(receipt)?;
+    check_attested_policy(&p, identity)?;
+    Ok(p.header)
+}
+
+fn check_attested_policy(parts: &Parts, identity: &crate::attested_client::VerifiedReceiptIdentity) -> Result<(), String> {
+    check_policy(parts, true, Some(&identity.signer))?;
+    identity.check_header(&parts.header)
+}
+
+fn check_policy(parts: &Parts, require_hybrid: bool, signer: Option<&str>) -> Result<(), String> {
+    if require_hybrid && parts.format != ReceiptFormat::V2 {
+        return Err("a hybrid receipt is required, but this is a v1 receipt".to_string());
+    }
+    if let Some(signer) = signer {
+        if parts.header.get("pq_signer").and_then(Value::as_str) != Some(signer.trim()) {
+            return Err("the receipt is not signed by the trusted ML-DSA key".to_string());
+        }
+    }
+    Ok(())
+}
+
 /// Abre un recibo con la privada del auditor: verifica la firma, descifra, recalcula la cadena sobre
 /// las entradas públicas y selladas en orden y la compara con la raíz firmada. Devuelve
 /// `{header, entries: [{seq, sealed, entry}], seed, clock, truncated}` (`seq`: la posición en la
 /// corrida).
 pub fn open_receipt(receipt: &Value, auditor_sk: &[u8]) -> Result<Value, String> {
     let p = parts(receipt)?;
+    open_parts(p, auditor_sk, ReceiptFormat::V1)
+}
+
+pub fn open_receipt_with_key(receipt: &Value, key: &str, require_hybrid: bool) -> Result<Value, String> {
+    open_receipt_with_policy(receipt, key, require_hybrid, None)
+}
+
+pub fn open_receipt_with_policy(receipt: &Value, key: &str, require_hybrid: bool, signer: Option<&str>) -> Result<Value, String> {
+    let p = parts(receipt)?;
+    check_policy(&p, require_hybrid, signer)?;
+    open_encoded(p, key)
+}
+
+pub fn open_attested_receipt(receipt: &Value, key: &str, identity: &crate::attested_client::VerifiedReceiptIdentity) -> Result<Value, String> {
+    let p = parts(receipt)?;
+    check_attested_policy(&p, identity)?;
+    open_encoded(p, key)
+}
+
+fn open_encoded(p: Parts, key: &str) -> Result<Value, String> {
+    let (format, encoded) = match key.trim().strip_prefix("v2:") {
+        Some(encoded) => (ReceiptFormat::V2, encoded),
+        None => (ReceiptFormat::V1, key.trim()),
+    };
+    let private = zeroize::Zeroizing::new(b64url_decode(encoded).map_err(|_| "--key is not base64url")?);
+    open_parts(p, &private, format)
+}
+
+fn open_parts(p: Parts, auditor_sk: &[u8], format: ReceiptFormat) -> Result<Value, String> {
+    if p.format != format {
+        return Err("the auditor private key version does not match the receipt version".to_string());
+    }
     let aad = sha(jcs(&p.header).as_bytes());
-    let content = open_fixed(auditor_sk, &Envelope::from_bytes(&p.env_bytes)?, &aad)?;
+    let content = zeroize::Zeroizing::new(match format {
+        ReceiptFormat::V1 => open_fixed(auditor_sk, &Envelope::from_bytes(&p.env_bytes)?, &aad)?,
+        ReceiptFormat::V2 => {
+            #[cfg(feature = "post-quantum")]
+            { hybrid::open(auditor_sk, hybrid_auditor_public(&p.header)?, &p.env_bytes, &aad)? }
+            #[cfg(not(feature = "post-quantum"))]
+            { return Err("opening hybrid receipts requires a build with the post-quantum feature".to_string()); }
+        }
+    });
     let content: Value = serde_json::from_slice(&content).map_err(|e| format!("the envelope's content is not JSON: {}", e))?;
     let public: Vec<Value> = p.public.as_array().ok_or("the public part is not a list")?.clone();
     let sealed: Vec<(u64, Value)> = content
@@ -575,7 +874,7 @@ enum ReceiptDest {
 
 /// El recibo de `serve`: lo instala el runtime al arrancar, uno por proceso.
 pub struct ServeReceipts {
-    auditor: [u8; 32],
+    auditor: AuditorPublicKey,
     size: usize,
     key: RunKey,
     program_sha: Option<String>,
@@ -601,7 +900,7 @@ thread_local! {
 /// `serve --auditor`: instala los recibos del proceso. `dest`: `None` (stderr), `fd:N` (Unix) o una
 /// ruta, que se abre para AGREGAR (cada request suma una línea).
 pub fn install_serve_receipts(
-    auditor: [u8; 32],
+    auditor: AuditorPublicKey,
     size: usize,
     key: RunKey,
     program_sha: Option<String>,
@@ -690,7 +989,7 @@ pub fn request_finish() -> Result<(), String> {
         build_receipt(
             &log,
             &ReceiptContext {
-                auditor: r.auditor,
+                auditor: &r.auditor,
                 key: &r.key,
                 program_sha: r.program_sha.clone(),
                 config_sha: r.config_sha.clone(),
@@ -775,7 +1074,11 @@ mod tests {
         let ikm_r = h("6db9df30aa07dd42ee5e8181afdb977e538f5e1fec8a06223f33f7013e525037");
         let (sk_r, pk_r) = X25519HkdfSha256::derive_keypair(&ikm_r);
         assert_eq!(pk_r.to_bytes().to_vec(), h("3948cfe0ad1ddb695d780e59077195da6c56506b027329794ab02bca80815c4d"));
-        assert_eq!(sk_r.to_bytes().to_vec(), h("4612c550263fc8ad58375df3f557aac531d26850903e55a9f23f21d8534e8ac8"));
+        // hpke 0.15 serializes a clamped scalar. Import the RFC's original scalar
+        // to exercise compatibility with auditor keys saved by the old provider.
+        let original_scalar = h("4612c550263fc8ad58375df3f557aac531d26850903e55a9f23f21d8534e8ac8");
+        let legacy_sk = <X25519HkdfSha256 as hpke::Kem>::PrivateKey::from_bytes(&original_scalar).unwrap();
+        assert_eq!(sk_r.to_bytes(), legacy_sk.to_bytes());
         let pt = h("4265617574792069732074727574682c20747275746820626561757479");
         let aad = h("436f756e742d30");
         let mut fixed = ikm_e.clone();
@@ -784,10 +1087,10 @@ mod tests {
             b[..n].copy_from_slice(&fixed[..n]);
             fixed.drain(..n);
         });
-        let (enc, ct) = hpke::single_shot_seal::<AesGcm128, HkdfSha256, X25519HkdfSha256, _>(&OpModeS::Base, &pk_r, &info, &pt, &aad, &mut { rng }).unwrap();
+        let (enc, ct) = hpke::single_shot_seal_with_rng::<AesGcm128, HkdfSha256, X25519HkdfSha256>(&OpModeS::Base, &pk_r, &info, &pt, &aad, &mut { rng }).unwrap();
         assert_eq!(enc.to_bytes().to_vec(), h("37fda3567bdbd628e88668c3c8d7e97d1d1253b6d4ea6d44c150f741f1bf4431"));
         assert_eq!(ct, h("f938558b5d72f1a23810b4be2ab4f84331acc02fc97babc53a52ae8218a355a96d8770ac83d07bea87e13c512a"));
-        let back = hpke::single_shot_open::<AesGcm128, HkdfSha256, X25519HkdfSha256>(&OpModeR::Base, &sk_r, &enc, &info, &ct, &aad).unwrap();
+        let back = hpke::single_shot_open::<AesGcm128, HkdfSha256, X25519HkdfSha256>(&OpModeR::Base, &legacy_sk, &enc, &info, &ct, &aad).unwrap();
         assert_eq!(back, pt);
     }
 
@@ -829,7 +1132,7 @@ mod tests {
         let l = log.lock().unwrap();
         build_receipt(
             &l,
-            &ReceiptContext { auditor, key, program_sha: Some("ab".repeat(32)), config_sha: None, trusted: None, started: Some("2026-10-21T00:00:00Z".into()), modules: None },
+            &ReceiptContext { auditor: &auditor.into(), key, program_sha: Some("ab".repeat(32)), config_sha: None, trusted: None, started: Some("2026-10-21T00:00:00Z".into()), modules: None },
         )
         .unwrap()
     }
@@ -837,6 +1140,87 @@ mod tests {
     fn auditor() -> (Vec<u8>, [u8; 32]) {
         let (sk, pk) = generate_keypair();
         (b64url_decode(&sk).unwrap(), parse_auditor_key(&pk).unwrap())
+    }
+
+    #[test]
+    #[cfg(feature = "post-quantum")]
+    fn hybrid_receipt_requires_the_matching_key_and_rejects_downgrade() {
+        let (private, public) = generate_hybrid_keypair().unwrap();
+        let hybrid_auditor = AuditorPublicKey::parse(&public).unwrap();
+        let signer = RunKey::ephemeral();
+        let mut log = RunLog::new(4096);
+        log.push_sealed(json!({"kind": "private operation"}).to_string());
+        let receipt = build_receipt(&log, &ReceiptContext {
+            auditor: &hybrid_auditor,
+            key: &signer,
+            program_sha: None,
+            config_sha: None,
+            trusted: None,
+            started: None,
+            modules: None,
+        }).unwrap();
+        assert_eq!(receipt["synsema_receipt"], 2);
+        assert_eq!(verify_hybrid_receipt(&receipt).unwrap()["suite"], HYBRID_SUITE);
+        let envelope = b64url_decode(receipt["sealed"].as_str().unwrap()).unwrap();
+        assert_eq!(envelope.len(), HYBRID_ENC_BYTES + 4096 + GCM_TAG_BYTES);
+        let opened = open_receipt_with_key(&receipt, &private, true).unwrap();
+        assert_eq!(opened["entries"][0]["entry"]["kind"], "private operation");
+        assert!(open_receipt_with_key(&receipt, private.strip_prefix("v2:").unwrap(), false).is_err());
+        assert!(open_receipt_with_key(&receipt, &generate_hybrid_keypair().unwrap().0, true).is_err());
+
+        let (_, classic_public) = auditor();
+        let classic = receipt_of(1, classic_public, &signer);
+        assert!(verify_receipt(&classic).is_ok());
+        assert!(verify_hybrid_receipt(&classic).is_err());
+        assert!(open_receipt_with_key(&classic, &private, false).is_err());
+
+        let mut downgraded = receipt.clone();
+        downgraded["synsema_receipt"] = json!(1);
+        downgraded["header"]["v"] = json!(1);
+        downgraded["header"]["suite"] = json!(SUITE);
+        assert!(verify_receipt(&downgraded).is_err());
+        let mut tampered = receipt;
+        let mut envelope = envelope;
+        envelope[HYBRID_ENC_BYTES] ^= 1;
+        tampered["sealed"] = json!(b64url_encode(&envelope));
+        assert!(open_receipt_with_key(&tampered, &private, true).is_err());
+    }
+
+    #[test]
+    #[cfg(feature = "post-quantum")]
+    fn hybrid_receipt_can_require_a_trusted_ml_dsa_signer() {
+        let (auditor_private, auditor_public) = generate_hybrid_keypair().unwrap();
+        let auditor = AuditorPublicKey::parse(&auditor_public).unwrap();
+        let (signer_private, signer_public) = generate_receipt_signer_keypair().unwrap();
+        let context = |key| ReceiptContext {
+            auditor: &auditor,
+            key,
+            program_sha: None,
+            config_sha: None,
+            trusted: None,
+            started: None,
+            modules: None,
+        };
+        let log = RunLog::new(4096);
+        let classic_key = RunKey::ephemeral();
+        let unsigned = build_receipt(&log, &context(&classic_key)).unwrap();
+        assert!(verify_receipt_with_policy(&unsigned, true, Some(&signer_public)).is_err());
+
+        let mut key = RunKey::ephemeral();
+        key.receipt_signer = Some(std::sync::Arc::new(receipt_signature::Signer::parse(&signer_private).unwrap()));
+        let receipt = build_receipt(&log, &context(&key)).unwrap();
+        assert!(verify_receipt_with_policy(&receipt, true, Some(&signer_public)).is_ok());
+        assert!(open_receipt_with_policy(&receipt, &auditor_private, true, Some(&signer_public)).is_ok());
+        let (_, stranger) = generate_receipt_signer_keypair().unwrap();
+        assert!(verify_receipt_with_policy(&receipt, true, Some(&stranger)).is_err());
+        let mut missing_signature = receipt.clone();
+        missing_signature.as_object_mut().unwrap().remove("pq_signature");
+        assert!(verify_receipt(&missing_signature).is_err());
+        let mut bad_signature = receipt;
+        let mut bytes = b64url_decode(bad_signature["pq_signature"].as_str().unwrap()).unwrap();
+        bytes[0] ^= 1;
+        bad_signature["pq_signature"] = json!(b64url_encode(&bytes));
+        assert!(verify_receipt(&bad_signature).is_err());
     }
 
     /// Dos corridas que difieren sólo en cuántas operaciones auditadas hubo en la rama privada (0 y
@@ -869,7 +1253,7 @@ mod tests {
         }
         let t0 = std::time::Instant::now();
         let l = log.lock().unwrap();
-        let ctx = ReceiptContext { auditor: pk, key: &key, program_sha: None, config_sha: None, trusted: None, started: Some("2026-10-21T00:00:00Z".into()), modules: None };
+        let ctx = ReceiptContext { auditor: &pk.into(), key: &key, program_sha: None, config_sha: None, trusted: None, started: Some("2026-10-21T00:00:00Z".into()), modules: None };
         let r = build_receipt(&l, &ctx).unwrap();
         assert!(t0.elapsed() < std::time::Duration::from_secs(20), "{:?}", t0.elapsed());
         let o = open_receipt(&r, &sk).unwrap();
@@ -925,7 +1309,7 @@ mod tests {
         let mut l = RunLog::new(16 * 1024);
         l.seed = Some("00".repeat(32));
         l.push_sealed(json!({"kind": "op", "line": "x"}).to_string());
-        let ctx = ReceiptContext { auditor: pk, key: &key, program_sha: None, config_sha: None, trusted: None, started: Some("s".into()), modules: None };
+        let ctx = ReceiptContext { auditor: &pk.into(), key: &key, program_sha: None, config_sha: None, trusted: None, started: Some("s".into()), modules: None };
         let good = build_receipt(&l, &ctx).unwrap();
         let mut forged = good.clone();
         forged["root"] = json!(hex_encode(&[7u8; 32]));
