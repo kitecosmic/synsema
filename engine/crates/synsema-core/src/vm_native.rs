@@ -239,7 +239,12 @@ impl Build {
             }
             let mut code = Vec::with_capacity(chunk.code.len());
             for pc in 0..chunk.code.len() {
-                code.push(view_ins(&chunk, pc, &x.closure_env, Some(i), self)?);
+                let ins = view_ins(&chunk, pc, &x.closure_env, Some(i), self);
+                #[cfg(feature = "perf-diagnostics")]
+                if ins.is_none() {
+                    native_tier::diagnostics::unsupported("task_reject", chunk.code[pc].get());
+                }
+                code.push(ins?);
             }
             let nparams = u16::try_from(x.parameters.len()).ok()?;
             let niters = chunk_iters(&chunk);
@@ -605,7 +610,11 @@ impl LambdaFast<'_> {
         }
         native_tier::count_entry();
         let mut d = depth;
-        let out = f.sess.call(&mut it.steps, &mut d, &f.words[..f.n]);
+        let out = {
+            #[cfg(feature = "perf-diagnostics")]
+            let _region = crate::native_tier::diagnostics::NATIVE_TASK.enter();
+            f.sess.call(&mut it.steps, &mut d, &f.words[..f.n])
+        };
         // (Lo prestado ya se clonó en `out`: la lista se suelta antes de volver a la VM.)
         drop(items);
         Some(match out {
@@ -724,6 +733,8 @@ struct LoopHost<'a> {
 
 impl NativeHost for LoopHost<'_> {
     fn exec(&mut self, pc: u32, args: &[Option<SynValue>], globals: &[Option<SynValue>], steps: &mut u64) -> HostOut {
+        #[cfg(feature = "perf-diagnostics")]
+        let _region = crate::native_tier::diagnostics::HOST.enter();
         let at = pc as usize;
         for (g, v) in globals.iter().enumerate() {
             if let (Some(v), Some(s)) = (v, self.slots.get(g)) {
@@ -1001,6 +1012,10 @@ fn view_loop(c: &Chunk, env: &Rc<RefCell<Environment>>, head: usize, back: usize
             }
             _ => view_ins(c, pc, env, None, b),
         };
+        #[cfg(feature = "perf-diagnostics")]
+        if ins.is_none() {
+            native_tier::diagnostics::unsupported("loop_exit_site", c.code[pc].get());
+        }
         out.push(ins.unwrap_or(NIns::Leave { planned: false }));
     }
     // Una global que el bucle escribe no puede ser una task que el código nativo da por sabida.
@@ -1058,12 +1073,24 @@ impl Interpreter {
                 st.left.set(native_tier::threshold().max(2));
                 return false;
             }
+            #[cfg(feature = "perf-diagnostics")]
+            let started = std::time::Instant::now();
+            #[cfg(feature = "perf-diagnostics")]
+            let _region = crate::native_tier::diagnostics::COMPILE.enter();
             let compiled = native_tier::tier().and_then(|tier| {
                 let b = build_unit(t, params.to_vec())?;
-                let code = tier.compile(&NUnit { funcs: b.funcs.clone(), sites: b.sites.clone() })?;
+                let Some(code) = tier.compile(&NUnit { funcs: b.funcs.clone(), sites: b.sites.clone() }) else {
+                    #[cfg(feature = "perf-diagnostics")]
+                    native_tier::diagnostics::backend_rejection();
+                    return None;
+                };
                 let nregs0 = b.funcs[0].nregs;
                 Some(b.unit(code, nregs0, params.to_vec()))
             });
+            #[cfg(feature = "perf-diagnostics")]
+            if native_tier::tier().is_some() {
+                native_tier::diagnostics::attempt(started, false, compiled.is_some());
+            }
             match compiled {
                 Some(u) => {
                     native_tier::count_unit();
@@ -1134,6 +1161,8 @@ impl Interpreter {
         native_tier::count_entry();
         let out = {
             let mut cx = NativeCx { steps: &mut self.steps, depth: &mut self.recursion_depth, max_depth: MAX_RECURSION, cancel: &self.cancel.flag, host: None };
+            #[cfg(feature = "perf-diagnostics")]
+            let _region = crate::native_tier::diagnostics::NATIVE_TASK.enter();
             unit.code.call(&mut cx, &argv)
         };
         match out {
@@ -1173,6 +1202,8 @@ impl Interpreter {
         native_tier::count_entry();
         let out = {
             let mut cx = NativeCx { steps: &mut self.steps, depth: &mut self.recursion_depth, max_depth: MAX_RECURSION, cancel: &self.cancel.flag, host: None };
+            #[cfg(feature = "perf-diagnostics")]
+            let _region = crate::native_tier::diagnostics::NATIVE_TASK.enter();
             unit.code.call(&mut cx, &argv)
         };
         for a in args.iter_mut() {
@@ -1313,7 +1344,14 @@ impl Interpreter {
             return OsrStep::Stay;
         }
         if st.code.get().is_none() {
-            match self.vm_build_loop(chunk, env, base, iter_base, to as usize, at) {
+            #[cfg(feature = "perf-diagnostics")]
+            let started = std::time::Instant::now();
+            #[cfg(feature = "perf-diagnostics")]
+            let _region = crate::native_tier::diagnostics::COMPILE.enter();
+            let compiled = self.vm_build_loop(chunk, env, base, iter_base, to as usize, at);
+            #[cfg(feature = "perf-diagnostics")]
+            native_tier::diagnostics::attempt(started, true, compiled.is_some());
+            match compiled {
                 Some(u) => {
                     native_tier::count_unit();
                     let _ = st.code.set(u);
@@ -1326,6 +1364,8 @@ impl Interpreter {
         }
         let lu = st.code.get().expect("bucle compilado");
         let Some((args, slots)) = self.vm_osr_args(lu, env, base, iter_base) else {
+            #[cfg(feature = "perf-diagnostics")]
+            native_tier::diagnostics::guard_miss();
             // No encaja ahora (otro tipo, una task que cambió): más tarde, y si sigue, nunca.
             st.misses.set(st.misses.get() + 1);
             if st.misses.get() > MAX_NATIVE_DEOPTS {
@@ -1350,6 +1390,8 @@ impl Interpreter {
                 let mut host = LoopHost { interp: self, chunk, env, base, lbase, iter_base, slots: &slots, fail: None, jump: None };
                 let out = {
                     let mut cx = NativeCx { steps: &mut steps, depth: &mut depth, max_depth: MAX_RECURSION, cancel: &flag, host: Some(&mut host) };
+                    #[cfg(feature = "perf-diagnostics")]
+                    let _region = crate::native_tier::diagnostics::NATIVE_LOOP.enter();
                     lu.unit.code.call(&mut cx, &args)
                 };
                 (out, host.fail.take(), host.jump.take())
@@ -1360,6 +1402,8 @@ impl Interpreter {
         } else {
             let out = {
                 let mut cx = NativeCx { steps: &mut self.steps, depth: &mut self.recursion_depth, max_depth: MAX_RECURSION, cancel: &self.cancel.flag, host: None };
+                #[cfg(feature = "perf-diagnostics")]
+                let _region = crate::native_tier::diagnostics::NATIVE_LOOP.enter();
                 lu.unit.code.call(&mut cx, &args)
             };
             (out, None, None)
@@ -1441,7 +1485,11 @@ impl Interpreter {
             return None;
         }
         let loop_code = b.funcs[0].code.clone();
-        let code = tier.compile(&NUnit { funcs: std::mem::take(&mut b.funcs), sites: std::mem::take(&mut b.sites) })?;
+        let Some(code) = tier.compile(&NUnit { funcs: std::mem::take(&mut b.funcs), sites: std::mem::take(&mut b.sites) }) else {
+            #[cfg(feature = "perf-diagnostics")]
+            native_tier::diagnostics::backend_rejection();
+            return None;
+        };
         let foreign = code_has_foreign(&loop_code);
         Some(LoopUnit { unit: b.unit(code, chunk.nregs, Vec::new()), globals, writes, foreign })
     }

@@ -1556,7 +1556,10 @@ pub(crate) fn plan(unit: &NUnit) -> Option<Vec<Plan>> {
     for _ in 0..16 {
         let mut out = Vec::with_capacity(funcs.len());
         for (f, p) in funcs.iter().zip(&params) {
-            out.push(f.kinds(&rets, p).ok()?);
+            let Ok(kinds) = f.kinds(&rets, p) else {
+                return crate::rejected("plan.kinds");
+            };
+            out.push(kinds);
         }
         let new_rets: Vec<Kind> = out.iter().map(|(_, _, r, _)| *r).collect();
         let mut new_params = params.clone();
@@ -1596,6 +1599,8 @@ pub(crate) fn plan(unit: &NUnit) -> Option<Vec<Plan>> {
         // lo corre sale (salvo que corra cero veces).
         let inner_dead = (0..code.len()).any(|pc| jumps_back(pc).is_some_and(|t| t != o.head && t > o.head) && !completes(pc));
         if !back || inner_dead {
+            #[cfg(feature = "perf-diagnostics")]
+            synsema_core::native_tier::diagnostics::backend_stage(if !back { "plan.no_backedge" } else { "plan.inner_dead" });
             return None;
         }
     }

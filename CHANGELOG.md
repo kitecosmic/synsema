@@ -8,6 +8,11 @@ Each says what changed, why, and what to write instead.
 
 Versions follow the release tags (`v0.6.24`, `v0.6.25`, …). Dates are the release date.
 
+## v0.6.70
+
+- Add opt-in performance diagnostics for JIT compilation, execution regions, allocator requests and array copies. The normal CLI keeps diagnostics disabled.
+- Add a [library benchmark suite](engine/perf/LIBRARIES.md) for BPE equivalence across Python, Node.js and Synsema, training matrix checks, packaged imports, labels, array sizes and authenticated loopback HTTP load.
+
 ## v0.6.69
 
 - Update Curve25519 dependencies to address RUSTSEC-2026-0620 in the engine and Vela guest lockfiles. Sealed receipt v1 retains its RFC 9180 format.

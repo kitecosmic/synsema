@@ -871,3 +871,142 @@ pub fn stats() -> NativeStats {
         foreign: FOREIGN.load(Ordering::Relaxed),
     }
 }
+
+/// Process totals for the internal performance runner. No program data is collected.
+#[cfg(feature = "perf-diagnostics")]
+pub mod diagnostics {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::Instant;
+
+    // A thread's completed child scopes contribute to its parent only once.
+    // No allocations or locks on the timing path.
+    thread_local! {
+        static CHILDREN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(crate) struct Region {
+        ns: AtomicU64,
+        calls: AtomicU64,
+    }
+
+    pub(crate) struct Scope(&'static Region, Instant, u64, std::marker::PhantomData<*const ()>);
+
+    impl Region {
+        pub(crate) fn enter(&'static self) -> Scope {
+            let previous = CHILDREN.with(|n| n.replace(0));
+            Scope(self, Instant::now(), previous, std::marker::PhantomData)
+        }
+    }
+
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            let elapsed = self.1.elapsed().as_nanos() as u64;
+            let nested = CHILDREN.with(|n| n.replace(self.2.saturating_add(elapsed)));
+            self.0.ns.fetch_add(elapsed.saturating_sub(nested), Relaxed);
+            self.0.calls.fetch_add(1, Relaxed);
+        }
+    }
+
+    macro_rules! regions {
+        ($($id:ident),+) => {
+            $(pub(crate) static $id: Region = Region {
+                ns: AtomicU64::new(0), calls: AtomicU64::new(0),
+            };)+
+
+            pub fn regions() -> BTreeMap<&'static str, BTreeMap<&'static str, u64>> {
+                [$( (stringify!($id), BTreeMap::from([
+                    ("exclusive_ns", $id.ns.load(Relaxed)), ("calls", $id.calls.load(Relaxed)),
+                ])) ),+].into_iter().collect()
+            }
+        };
+    }
+    regions!(VM, TREE, BUILTIN, NATIVE_TASK, NATIVE_LOOP, HOST, COMPILE, REDUCE, MATMUL, MAP, ARRAY_OP, WIDEN);
+
+    static F32_ELEMENTS: AtomicU64 = AtomicU64::new(0);
+    static F32_COPIES: AtomicU64 = AtomicU64::new(0);
+
+    pub(crate) fn widen(len: usize) {
+        F32_ELEMENTS.fetch_add(len as u64, Relaxed);
+        F32_COPIES.fetch_add(1, Relaxed);
+    }
+
+    static VECTOR_BYTES: AtomicU64 = AtomicU64::new(0);
+    static VECTORS: AtomicU64 = AtomicU64::new(0);
+
+    pub(crate) fn reduction_vectors(count: usize, elements: usize) {
+        VECTORS.fetch_add(count as u64, Relaxed);
+        VECTOR_BYTES.fetch_add(elements as u64 * 8, Relaxed);
+    }
+
+    pub fn copies() -> BTreeMap<&'static str, u64> {
+        let elements = F32_ELEMENTS.load(Relaxed);
+        BTreeMap::from([
+            ("f32_to_f64_arrays", F32_COPIES.load(Relaxed)),
+            ("source_bytes", elements * 4),
+            ("reduction_vectors", VECTORS.load(Relaxed)),
+            ("reduction_vector_bytes", VECTOR_BYTES.load(Relaxed)),
+            ("materialized_bytes", elements * 8),
+        ])
+    }
+
+    static TASKS: AtomicU64 = AtomicU64::new(0);
+    static LOOPS: AtomicU64 = AtomicU64::new(0);
+    static REJECTED: AtomicU64 = AtomicU64::new(0);
+    static BACKEND: AtomicU64 = AtomicU64::new(0);
+    static MISSES: AtomicU64 = AtomicU64::new(0);
+    static BUILD_NS: AtomicU64 = AtomicU64::new(0);
+
+    pub(crate) fn attempt(start: Instant, is_loop: bool, accepted: bool) {
+        BUILD_NS.fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
+        let counter = if is_loop { &LOOPS } else { &TASKS };
+        counter.fetch_add(1, Relaxed);
+        if !accepted {
+            REJECTED.fetch_add(1, Relaxed);
+        }
+    }
+
+    pub(crate) fn backend_rejection() {
+        BACKEND.fetch_add(1, Relaxed);
+    }
+
+    pub(crate) fn guard_miss() {
+        MISSES.fetch_add(1, Relaxed);
+    }
+
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    static SITES: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
+
+    pub(crate) fn unsupported(kind: &str, ins: impl std::fmt::Debug) {
+        // Like vm-profile, retain only the opcode, never its operands.
+        let debug = format!("{ins:?}");
+        let opcode = debug.split([' ', '(', '{']).next().unwrap_or("unknown");
+        record_site(format!("{kind}.{opcode}"));
+    }
+
+    pub fn backend_stage(stage: &'static str) {
+        record_site(format!("backend.{stage}"));
+    }
+
+    fn record_site(key: String) {
+        if let Ok(mut sites) = SITES.lock() {
+            *sites.entry(key).or_default() += 1;
+        }
+    }
+
+    pub fn sites() -> BTreeMap<String, u64> {
+        SITES.lock().map(|sites| sites.clone()).unwrap_or_default()
+    }
+
+    pub fn snapshot() -> std::collections::BTreeMap<&'static str, u64> {
+        let s = super::stats();
+        [
+            ("units", s.units), ("entries", s.entries), ("deopts", s.deopts),
+            ("osr", s.osr), ("foreign", s.foreign), ("task_attempts", TASKS.load(Relaxed)),
+            ("loop_attempts", LOOPS.load(Relaxed)), ("rejected", REJECTED.load(Relaxed)),
+            ("backend_rejected", BACKEND.load(Relaxed)), ("osr_guard_misses", MISSES.load(Relaxed)),
+            ("build_ns", BUILD_NS.load(Relaxed)),
+        ].into_iter().collect()
+    }
+}

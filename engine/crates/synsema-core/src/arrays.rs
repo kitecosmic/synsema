@@ -736,6 +736,8 @@ fn scalar_op(l: f64, r: f64, op: &str) -> f64 {
 /// con arrays, y la suma de dos números no carga con su código.
 #[inline(never)]
 pub fn array_binop(left: &SynValue, right: &SynValue, op: &str) -> Option<Result<SynValue, Control>> {
+    #[cfg(feature = "perf-diagnostics")]
+    let _region = crate::native_tier::diagnostics::ARRAY_OP.enter();
     // Ronda 1 (N1): acá sólo el caso de siempre, `f64` con `f64` o con un número; lo demás (una
     // máscara, un `f32`, un error) va a `binop_general`, fuera de línea, para que esta función siga
     // entrando en `exec_binary` como antes de v0.6.56.
@@ -1057,6 +1059,8 @@ pub fn located(e: Control, loc: &crate::tokens::SourceLocation) -> Control {
 /// `f32` sale `f32` (cada elemento en `f64`, redondeado: F5); lo demás, `f64` (una máscara es 0/1, R2).
 #[inline(never)]
 pub fn map_f64(a: &NdArray, f: impl Fn(f64) -> f64) -> SynValue {
+    #[cfg(feature = "perf-diagnostics")]
+    let _region = crate::native_tier::diagnostics::MAP.enter();
     match a {
         NdArray::F32(x) => syn_array32(x.mapv(|v| f(v as f64) as f32)),
         _ => syn_array(a.numbers_f64().mapv(f)),
@@ -1157,6 +1161,8 @@ fn max_all(a: &ArrayD<f64>) -> f64 {
 /// Reducción de un array (con eje opcional). `kind ∈ {sum,mean,min,max,product,var,std}`.
 /// La invoca `math.rs` cuando el primer arg es `Array` (las listas siguen su camino, G1).
 pub fn reduce(args: &[SynValue], kind: &str) -> Result<SynValue, Control> {
+    #[cfg(feature = "perf-diagnostics")]
+    let _region = crate::native_tier::diagnostics::REDUCE.enter();
     // v0.6.56 (F6): un `f32` se acumula en `f64` y se redondea una vez al final.
     let out = Num::of(nd_arg(args, 0, kind)?);
     let a = array_arg(args, 0, kind)?;
@@ -1265,6 +1271,8 @@ fn all_finite(m: &Mat<f64>) -> bool {
 
 /// `matmul(a, b)` — producto matricial 2D×2D. Dims internas no compatibles → error.
 pub fn matmul(args: &[SynValue]) -> Result<SynValue, Control> {
+    #[cfg(feature = "perf-diagnostics")]
+    let _region = crate::native_tier::diagnostics::MATMUL.enter();
     arity(args, 2, "matmul")?;
     let k = out_num("matmul", &[&args[0], &args[1]])?;
     if k == Num::F32 {

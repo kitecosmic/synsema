@@ -6,6 +6,7 @@ license.workspace = true
 description = "Synsema core: lexer, parser, AST, value model, interpreter"
 
 [features]
+perf-diagnostics = ["native-tier"]
 # Sólo tests: el oráculo del resolver (src/resolve.rs, `check`). Lo prende synsema-runtime en sus
 # dev-dependencies para `oracle_run --resolver-check`; el binario nunca lo compila.
 resolver-check = []

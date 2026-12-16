@@ -120,11 +120,21 @@ fn new_jit() -> Option<Jit> {
     Some(Jit { module, deopt, reads, writes, host, bytes: 0 })
 }
 
+// A failed plan is a normal fallback. Record only fixed stage names.
+#[inline]
+fn rejected<T>(_stage: &'static str) -> Option<T> {
+    #[cfg(feature = "perf-diagnostics")]
+    native_tier::diagnostics::backend_stage(_stage);
+    None
+}
+
 fn compile_in(jit: &mut Jit, unit: &NUnit) -> Option<abi::Compiled> {
     if jit.bytes > MAX_CODE_BYTES {
-        return None;
+        return rejected("code_budget");
     }
-    let mut plans = lower::plan(unit)?;
+    let Some(mut plans) = lower::plan(unit) else {
+        return rejected("plan");
+    };
     let uid = NEXT.fetch_add(1, Ordering::Relaxed);
     let m = &mut jit.module;
     let mut ids = Vec::with_capacity(unit.funcs.len());
@@ -163,9 +173,11 @@ fn compile_in(jit: &mut Jit, unit: &NUnit) -> Option<abi::Compiled> {
             lower::HostFns { exec: x[0], home: x[1] }
         });
         let h = lower::Helpers { deopt: m.declare_func_in_func(jit.deopt, &mut ctx.func), reads, writes, host };
-        lower::build(unit, i, &mut plans, &mut ctx.func, &mut fbctx, &callees, h, m.target_config())?;
+        if lower::build(unit, i, &mut plans, &mut ctx.func, &mut fbctx, &callees, h, m.target_config()).is_none() {
+            return rejected("lower");
+        }
         if !lower::check_memory(&ctx.func, false) || !lower::check_pointers(&ctx.func, &h, &plans[i].ptr_params, &plans[i].ptr_slots, &plans[i].exec_ptr_slots) {
-            return None;
+            return rejected("safety_check");
         }
         m.define_function(ids[i], &mut ctx).ok()?;
         bytes += ctx.compiled_code().map_or(0, |c| c.code_info().total_size as usize);
@@ -176,7 +188,7 @@ fn compile_in(jit: &mut Jit, unit: &NUnit) -> Option<abi::Compiled> {
     let nargs = plans[0].nargs(&unit.funcs[0]);
     lower::build_entry(&mut ctx.func, &mut fbctx, f0, nargs, m.target_config());
     if !lower::check_memory(&ctx.func, true) {
-        return None;
+        return rejected("entry_check");
     }
     m.define_function(entry, &mut ctx).ok()?;
     m.finalize_definitions().ok()?;

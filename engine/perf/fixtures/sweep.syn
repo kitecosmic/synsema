@@ -1,0 +1,35 @@
+intent: "Sweep array sizes, including empty loop and allocation controls"
+
+task sweep(n)
+    let reps be int(max(4, min(20000, 2097152 // n)))
+    let a be ones([1, n], dtype = "f32")
+    let b be ones([1, n], dtype = "f32")
+    let c be a
+    let t0 be now()
+    each i in range(0, reps)
+        set c to a
+    let t1 be now()
+    each i in range(0, reps)
+        set c to zeros([1, n], dtype = "f32")
+    let t2 be now()
+    each i in range(0, reps)
+        set c to a + b
+    let t3 be now()
+    let check be sum(c)
+    let ta be now()
+    each i in range(0, reps)
+        set c to sum(a, axis = 1)
+    let t4 be now()
+    set check to check + sum(c)
+    let d be astype(a, "f64")
+    let t5 be now()
+    each i in range(0, reps)
+        set c to sum(d, axis = 1)
+    let t6 be now()
+    let scale be 1000000000.0 / reps
+    give {"n": n, "reps": reps, "control_ns": (t1 - t0) * scale, "zeros_ns": (t2 - t1) * scale, "add_ns": (t3 - t2) * scale, "sum32_ns": (t4 - ta) * scale, "sum64_ns": (t6 - t5) * scale, "check": check + sum(c)}
+
+let samples be []
+each n in [1, 4, 16, 64, 256, 1024, 4096, 16384, 65536, 262144, 1048576]
+    set samples to append(samples, sweep(n))
+print(json_encode(samples))

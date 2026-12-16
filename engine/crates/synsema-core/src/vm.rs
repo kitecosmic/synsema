@@ -2963,6 +2963,8 @@ impl Interpreter {
         pc0: usize,
         resume: Option<(Vec<VmFrame>, usize, usize)>,
     ) -> Result<SynValue, Control> {
+        #[cfg(feature = "perf-diagnostics")]
+        let _region = crate::native_tier::diagnostics::VM.enter();
         // El chunk, el frame y la ventana de registros cambian al entrar a una llamada y al volver
         // (F3.2); `entry` es cuántas llamadas de la VM había al empezar: las de arriba son nuestras.
         let mut chunk = chunk.clone();

@@ -1,0 +1,120 @@
+-- Deterministic token ids isolate training from tokenizer and filesystem costs.
+intent: "Measure f32 bigram training with a fixed vocabulary"
+let V be 512
+let ids be []
+each i in range(0, 6443)
+    set ids to append(ids, (i * 137 + i // 13) % V)
+let D be 16
+let N be 256
+let LR be 4.0
+
+let g be rng(11)
+let E be random_normal(g, [V, D], mean = 0, std = 0.05, dtype = "f32")
+let W be random_normal(g, [D, V], mean = 0, std = 0.05, dtype = "f32")
+let rango be reshape(arange(0, V), [1, V])
+let pasos be (length(ids) - 1) // N
+
+let t_slice be 0.0
+let t_take be 0.0
+let t_logits be 0.0
+let t_max be 0.0
+let t_centrar be 0.0
+let t_exp be 0.0
+let t_sum be 0.0
+let t_div be 0.0
+let t_oh be 0.0
+let t_dlogits be 0.0
+let t_dw be 0.0
+let t_dx be 0.0
+let t_index_add be 0.0
+let t_update be 0.0
+
+let reps be 200
+let paso be 0
+let t_total0 be now()
+while paso < reps
+    let a0 be now()
+    let desde be (paso % pasos) * N
+    let lote be slice(ids, desde, desde + N)
+    let objetivo be slice(ids, desde + 1, desde + 1 + N)
+    let a1 be now()
+    set t_slice to t_slice + (a1 - a0)
+
+    let b0 be now()
+    let X be take(E, lote, axis = 0)
+    let b1 be now()
+    set t_take to t_take + (b1 - b0)
+
+    let c0 be now()
+    let logits be matmul(X, W)
+    let c1 be now()
+    set t_logits to t_logits + (c1 - c0)
+
+    let s0 be now()
+    let mx be reshape(max(logits, axis = 1), [N, 1])
+    let s1 be now()
+    let cen be logits - mx
+    let s2 be now()
+    let ex be exp(cen)
+    let s3 be now()
+    let sm be sum(ex, axis = 1)
+    let s4 be now()
+    let P be ex / reshape(sm, [N, 1])
+    let s5 be now()
+    set t_max to t_max + (s1 - s0)
+    set t_centrar to t_centrar + (s2 - s1)
+    set t_exp to t_exp + (s3 - s2)
+    set t_sum to t_sum + (s4 - s3)
+    set t_div to t_div + (s5 - s4)
+
+    let d0 be now()
+    let OH be astype(equal(rango, reshape(array(objetivo), [N, 1])), "f32")
+    let d1 be now()
+    set t_oh to t_oh + (d1 - d0)
+
+    let e0 be now()
+    let dlogits be (P - OH) / N
+    let e1 be now()
+    set t_dlogits to t_dlogits + (e1 - e0)
+
+    let f0 be now()
+    let dW be matmul(transpose(X), dlogits)
+    let f1 be now()
+    set t_dw to t_dw + (f1 - f0)
+
+    let h0 be now()
+    let dX be matmul(dlogits, transpose(W))
+    let h1 be now()
+    set t_dx to t_dx + (h1 - h0)
+
+    let i0 be now()
+    let dE be index_add(zeros([V, D], dtype = "f32"), lote, dX, axis = 0)
+    let i1 be now()
+    set t_index_add to t_index_add + (i1 - i0)
+
+    let u0 be now()
+    set W to W - LR * dW
+    set E to E - LR * dE
+    let u1 be now()
+    set t_update to t_update + (u1 - u0)
+
+    set paso to paso + 1
+
+let total be now() - t_total0
+
+let phases be {}
+set phases["slice"] to t_slice * 1000 / reps
+set phases["take"] to t_take * 1000 / reps
+set phases["logits"] to t_logits * 1000 / reps
+set phases["max"] to t_max * 1000 / reps
+set phases["centrar"] to t_centrar * 1000 / reps
+set phases["exp"] to t_exp * 1000 / reps
+set phases["sum"] to t_sum * 1000 / reps
+set phases["div"] to t_div * 1000 / reps
+set phases["oh"] to t_oh * 1000 / reps
+set phases["dlogits"] to t_dlogits * 1000 / reps
+set phases["dw"] to t_dw * 1000 / reps
+set phases["dx"] to t_dx * 1000 / reps
+set phases["index_add"] to t_index_add * 1000 / reps
+set phases["update"] to t_update * 1000 / reps
+print(json_encode({"steps": reps, "step_ms": total * 1000 / reps, "weights": [sum(E), sum(W)], "phases_ms": phases}))

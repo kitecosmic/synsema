@@ -3688,6 +3688,8 @@ impl Interpreter {
         args: &[SynValue],
         loc: &SourceLocation,
     ) -> Result<SynValue, Control> {
+        #[cfg(feature = "perf-diagnostics")]
+        let _region = crate::native_tier::diagnostics::BUILTIN.enter();
         let r = if self.labels {
             // M2 (ronda 2): el escritor del audit tiene que saber si la rama es privada. Con un guard
             // (ronda 3, B2): un pánico dentro del builtin no deja el flag prendido en el hilo.
@@ -6552,6 +6554,8 @@ impl Interpreter {
         stmts: &[Node],
         env: &Rc<RefCell<Environment>>,
     ) -> Result<SynValue, Control> {
+        #[cfg(feature = "perf-diagnostics")]
+        let _region = crate::native_tier::diagnostics::TREE.enter();
         let mut result = SynValue::Nothing;
         for (idx, s) in stmts.iter().enumerate() {
             // Cancelación cooperativa: un `load` relajado por statement (despreciable
