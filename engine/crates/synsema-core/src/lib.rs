@@ -34,6 +34,8 @@ pub mod loaded_modules;
 pub mod native_tier;
 pub mod math;
 pub mod linear_regex;
+#[cfg(target_arch = "x86_64")]
+mod exp_f32;
 pub mod matkernel;
 pub mod number;
 pub mod parser;

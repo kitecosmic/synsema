@@ -230,3 +230,22 @@ fn svd_reconstructs() {
                print(text(norm(recon - a) < 0.000000001))";
     assert_eq!(out(src), vec!["true"]);
 }
+
+#[test]
+fn exp_f32_matches_widened_reference_including_tail_and_transpose() {
+    for n in [4, 63, 64, 65, 66, 67, 512] {
+        let src = format!(r#"
+let x be astype((arange(0, {n}) - 100) / 5, "f32")
+print(to_list(exp(x)))
+print(to_list(astype(exp(astype(x, "f64")), "f32")))
+"#);
+        let result = out(&src);
+        assert_eq!(result[0], result[1], "n={n}");
+    }
+    let result = out(r#"
+let x be transpose(reshape(astype(arange(0, 128) / 10, "f32"), [8, 16]))
+print(to_list(exp(x)))
+print(to_list(astype(exp(astype(x, "f64")), "f32")))
+"#);
+    assert_eq!(result[0], result[1]);
+}

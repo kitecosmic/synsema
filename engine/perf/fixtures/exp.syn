@@ -1,0 +1,21 @@
+intent: "Measure exp over contiguous f32 and f64 inputs"
+
+task bench(n, precision)
+    let g be rng(11)
+    let shapeIn be [n]
+    when n == 131072
+        set shapeIn to [256, 512]
+    let a be random_normal(g, shapeIn, mean = -3, std = 2, dtype = precision)
+    let count be max(8, min(20000, 2097152 // n))
+    let x be exp(a)
+    let start be now()
+    each i in range(0, count)
+        set x to exp(a)
+    let elapsed be now() - start
+    give {"n": n, "dtype": dtype(x), "ns": elapsed * 1000000000 / (count * n), "hash": text(sha256(json_encode(to_list(x))))}
+
+let rows be []
+each n in [4, 63, 64, 67, 512, 4096, 131072]
+    each precision in ["f32", "f64"]
+        set rows to append(rows, bench(n, precision))
+print(json_encode(rows))

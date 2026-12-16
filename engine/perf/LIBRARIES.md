@@ -83,6 +83,24 @@ reduction_vectors cuenta vectores lógicos con datos. Estos contadores cubren do
 no todas las copias del programa. El barrido de arrays verifica los resultados y mide
 asignación de ceros, suma, reducción f32 y f64, y un control de asignación de referencias.
 
+## Comparar exp en v0.6.72
+
+Usar ejecutables normales con las mismas opciones. La comparación alterna el orden,
+valida los hashes de todos los resultados serializados y repite la comprobación sin JIT
+y con etiquetas. El núcleo tiene además una prueba exhaustiva opcional en x86-64 con
+las instrucciones que requiere pulp V3. Solo ejecutarla en hardware compatible.
+
+```powershell
+python engine/perf/exp_compare.py --base "$env:TEMP/syn0671-normal.exe" --candidate engine/target/release/synsema.exe --output "$env:TEMP/exp.json"
+cargo test --manifest-path engine/Cargo.toml --release -p synsema-core --lib exp_f32::tests -- --include-ignored
+```
+
+El intervalo [-80, 80] mantiene exp(x) normal en f32. El test largo contrasta con la
+exp escalar f64 todos los patrones f32 en ese intervalo con magnitud de al menos 2^-26.
+Por debajo de ese umbral exp(x) redondea a 1 en f32. El resto del dominio usa la ruta
+escalar. Para evaluar el efecto en el entrenamiento repetir la orden de libraries.py de
+la sección siguiente con la base de v0.6.71.
+
 ## Comparar las reducciones de v0.6.71
 
 Guardar una copia del binario normal de v0.6.70 antes de cambiar de rama. Compilar ambos

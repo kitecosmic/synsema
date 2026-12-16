@@ -1059,10 +1059,31 @@ pub fn located(e: Control, loc: &crate::tokens::SourceLocation) -> Control {
 /// `f32` sale `f32` (cada elemento en `f64`, redondeado: F5); lo demás, `f64` (una máscara es 0/1, R2).
 #[inline(never)]
 pub fn map_f64(a: &NdArray, f: impl Fn(f64) -> f64) -> SynValue {
+    map_real::<false>(a, f)
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn map_exp(a: &NdArray) -> SynValue {
+    map_real::<true>(a, f64::exp)
+}
+
+// La selección estática elimina el despacho SIMD en las demás funciones.
+// Comprobar el tamaño antes de consultar el layout o las capacidades de la CPU.
+#[inline(always)]
+fn map_real<const EXP: bool>(a: &NdArray, f: impl Fn(f64) -> f64) -> SynValue {
     #[cfg(feature = "perf-diagnostics")]
     let _region = crate::native_tier::diagnostics::MAP.enter();
     match a {
-        NdArray::F32(x) => syn_array32(x.mapv(|v| f(v as f64) as f32)),
+        NdArray::F32(x) => {
+            #[cfg(target_arch = "x86_64")]
+            if EXP && x.len() >= crate::exp_f32::MIN_LEN {
+                if let Some(data) = x.as_slice().and_then(crate::exp_f32::vectorized) {
+                    return syn_array32(ArrayD::from_shape_vec(x.raw_dim(), data)
+                        .expect("exp preserves the input length"));
+                }
+            }
+            syn_array32(x.mapv(|v| f(v as f64) as f32))
+        }
         _ => syn_array(a.numbers_f64().mapv(f)),
     }
 }
