@@ -69,13 +69,16 @@ class DiagnosticBinaryTests(unittest.TestCase):
             value, row = lib.measure(Path(os.environ["SYNSEMA_PERF_BIN"]).resolve(), source, False)
             self.assertEqual(value, 16)
             diag = row["diagnostics"]
-            self.assertEqual(diag["copies"]["materialized_bytes"], 128)
-            self.assertEqual(diag["copies"]["source_bytes"], 64)
-            self.assertEqual(diag["copies"]["reduction_vector_bytes"], 128)
-            self.assertEqual(diag["copies"]["reduction_vectors"], 1)
-            self.assertEqual(diag["regions"]["WIDEN"]["calls"], 1)
+            self.assertFalse(any(diag["copies"].values()))
+            self.assertEqual(diag["regions"]["WIDEN"]["calls"], 0)
             self.assertEqual(diag["regions"]["REDUCE"]["calls"], 1)
             self.assertGreater(diag["regions"]["VM"]["exclusive_ns"], 0)
+            source.write_text('let a be ones([2, 8], dtype = "f32")\nprint(mean(a))\n')
+            value, row = lib.measure(Path(os.environ["SYNSEMA_PERF_BIN"]).resolve(), source, False)
+            self.assertEqual(value, 1)
+            copies = row["diagnostics"]["copies"]
+            self.assertEqual(copies["materialized_bytes"], 128)
+            self.assertEqual(copies["reduction_vector_bytes"], 128)
 
     def test_packaged_with_labels(self):
         with tempfile.TemporaryDirectory() as tmp:

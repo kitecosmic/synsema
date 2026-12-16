@@ -1,4 +1,4 @@
-# Rendimiento de librerías en v0.6.70
+# Rendimiento de librerías
 
 Herramientas internas, sin cambios en la sintaxis ni en la salida del CLI normal.
 Ejecutar desde la raíz con Python 3.12, regex y psutil. La prueba rápida no necesita Cargo.
@@ -82,6 +82,23 @@ los elementos copiados a vectores f64 por stats::reduce_array, incluso con entra
 reduction_vectors cuenta vectores lógicos con datos. Estos contadores cubren dos rutas,
 no todas las copias del programa. El barrido de arrays verifica los resultados y mide
 asignación de ceros, suma, reducción f32 y f64, y un control de asignación de referencias.
+
+## Comparar las reducciones de v0.6.71
+
+Guardar una copia del binario normal de v0.6.70 antes de cambiar de rama. Compilar ambos
+perfiles de la candidata con las mismas opciones de optimización que la referencia.
+
+```powershell
+python engine/perf/reductions.py --base "$env:TEMP/syn0670-normal.exe" --candidate engine/target/release/synsema.exe --diagnostic "$env:TEMP/syn0671-diag.exe" --output "$env:TEMP/reductions.json"
+python engine/perf/libraries.py --bin "$env:TEMP/syn0670-normal.exe" --candidate engine/target/release/synsema.exe --case training --check-matrices --output "$env:TEMP/training.json"
+```
+
+La primera orden valida los resultados impresos contra la VM de referencia, los errores y
+los valores de cada fila de un array aleatorio de 256 × 512. Alterna el orden de los
+binarios normales y verifica aparte que la variante de diagnóstico ya no observe copias
+en las dos rutas instrumentadas. La segunda compara el paso completo y los 24 hashes.
+En esta rama la campaña exige cero copias en el caso sintético. Para reproducir los
+contadores históricos de v0.6.70 usar el código de esa versión.
 
 ## Campaña reproducible
 

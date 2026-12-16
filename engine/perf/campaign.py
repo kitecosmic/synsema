@@ -54,11 +54,8 @@ def verify_pair(report):
         if row["group"].endswith("/vm") and any(diag["jit"].values()):
             raise ValueError("native activity with --jitless")
         if row["group"].startswith("training/"):
-            # 200 steps x 2 reductions plus two scalar checks on [512,16] weights.
-            copies = diag["copies"]
-            minimum = (200 * 2 * 256 * 512 + 2 * 512 * 16) * 8
-            if copies["materialized_bytes"] < minimum or copies["reduction_vector_bytes"] < minimum:
-                raise ValueError("expected v0.6.70 reduction copies missing")
+            if any(diag["copies"].values()):
+                raise ValueError("unexpected array copies in f32 training")
 
 
 def main():

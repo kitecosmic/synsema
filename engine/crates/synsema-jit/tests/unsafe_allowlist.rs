@@ -55,6 +55,9 @@ const ALLOWED: &[&str] = &[
     // La ABI de wasm (memoria lineal compartida con el host).
     "engine/crates/synsema-wasm-web/src/lib.rs",
     "packages/guests/vela/src/lib.rs",
+    // Sólo con perf-diagnostics. GlobalAlloc delega las cuatro operaciones al asignador
+    // de la plataforma sin modificar punteros ni layouts. Los contadores son atómicos.
+    "engine/crates/synsema-cli/src/perf_diagnostics.rs",
     // Tests: un allocator que cuenta, y un handle de prueba.
     "engine/crates/synsema-core/tests/alloc_counts.rs",
     "engine/crates/synsema-jit/tests/alloc_native.rs",
@@ -105,7 +108,11 @@ fn has_unsafe(src: &str) -> bool {
 
 /// Archivos grandes con un `unsafe` puntual: la cuenta exacta, para que uno nuevo en el mismo archivo
 /// no pase escondido detrás del permiso.
-const EXACT: &[(&str, usize)] = &[("engine/crates/synsema-core/src/arrays.rs", 1)];
+const EXACT: &[(&str, usize)] = &[
+    ("engine/crates/synsema-core/src/arrays.rs", 1),
+    // Un impl, cuatro firmas y cuatro llamadas al asignador.
+    ("engine/crates/synsema-cli/src/perf_diagnostics.rs", 9),
+];
 
 #[test]
 fn unsafe_only_where_allowed() {

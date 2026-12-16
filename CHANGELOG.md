@@ -8,6 +8,10 @@ Each says what changed, why, and what to write instead.
 
 Versions follow the release tags (`v0.6.24`, `v0.6.25`, …). Dates are the release date.
 
+## v0.6.71
+
+- Reduce f32 arrays directly for sum and max, including axis reductions. Sum keeps the original f64 accumulation order. Both operations avoid a full f64 copy and per-lane vectors.
+
 ## v0.6.70
 
 - Add opt-in performance diagnostics for JIT compilation, execution regions, allocator requests and array copies. The normal CLI keeps diagnostics disabled.
