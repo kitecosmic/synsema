@@ -250,24 +250,28 @@ impl SynList {
     /// Agrega `x` al final. Una lista vacía toma la forma del primer elemento; una lista sin caja
     /// sigue así mientras le lleguen elementos de su tipo (si no, pasa a valores).
     pub fn push(&mut self, x: SynValue) {
+        match (&mut self.0, &x) {
+            (Repr::Ints(v), SynValue::Number(Number::Int(n))) => v.push(*n),
+            (Repr::Floats(v), SynValue::Number(Number::Float(f))) => v.push(*f),
+            (Repr::Bools(v), SynValue::Bool(b)) => v.push(*b),
+            (Repr::Values(v), _) if !v.is_empty() => v.push(x),
+            _ => self.push_transition(x),
+        }
+    }
+
+    /// Elegir o cambiar de representación se paga una sola vez por transición.
+    #[inline(never)]
+    fn push_transition(&mut self, x: SynValue) {
         if let Repr::Values(values) = &mut self.0 {
-            if !values.is_empty() {
-                values.push(x);
-                return;
-            }
+            debug_assert!(values.is_empty());
             match x {
                 SynValue::Number(Number::Int(n)) => self.0 = Repr::Ints(vec![n]),
                 SynValue::Number(Number::Float(f)) => self.0 = Repr::Floats(vec![f]),
                 SynValue::Bool(b) => self.0 = Repr::Bools(vec![b]),
                 other => values.push(other),
             }
-            return;
-        }
-        match (&mut self.0, x) {
-            (Repr::Ints(v), SynValue::Number(Number::Int(n))) => v.push(n),
-            (Repr::Floats(v), SynValue::Number(Number::Float(f))) => v.push(f),
-            (Repr::Bools(v), SynValue::Bool(b)) => v.push(b),
-            (_, other) => self.values_mut().push(other),
+        } else {
+            self.values_mut().push(x);
         }
     }
 

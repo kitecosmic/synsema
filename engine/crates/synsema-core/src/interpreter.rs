@@ -8835,6 +8835,46 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
         } else {
             op
         };
+        // Dos números no requieren probar concatenaciones, arrays ni tipos temporales.
+        // Aritmética — por el camino FALIBLE: mezclar Decimal con Float es un error
+        // claro. Int/Big mezclan libremente con ambos.
+        if let (SynValue::Number(a), SynValue::Number(b)) = (&left, &right) {
+            match op {
+                BinOp::Add => return a.checked_add(b).map(syn_number).map_err(|e| err_at(e, loc)),
+                BinOp::Sub => return a.checked_sub(b).map(syn_number).map_err(|e| err_at(e, loc)),
+                BinOp::Mul => return a.checked_mul(b).map(syn_number).map_err(|e| err_at(e, loc)),
+                BinOp::Div => {
+                    if Number::mixes_decimal_float(a, b) {
+                        return Err(err_at(MIX_DECIMAL_FLOAT, loc));
+                    }
+                    if b.is_zero() {
+                        return Err(err_at("Division by zero", loc));
+                    }
+                    return Ok(syn_number(a.div(b)));
+                }
+                BinOp::Mod => {
+                    return match a.checked_modulo(b) {
+                        Err(e) => Err(err_at(e, loc)),
+                        Ok(Some(n)) => Ok(syn_number(n)),
+                        Ok(None) => Err(err_at("Modulo by zero", loc)),
+                    }
+                }
+                BinOp::FloorDiv => {
+                    return match a.checked_floor_div(b) {
+                        Err(e) => Err(err_at(e, loc)),
+                        Ok(Some(n)) => Ok(syn_number(n)),
+                        Ok(None) => Err(err_at("Division by zero", loc)),
+                    }
+                }
+                BinOp::Pow => {
+                    if a.is_zero() && b.is_negative() {
+                        return Err(err_at("Zero cannot be raised to a negative power", loc));
+                    }
+                    return a.checked_pow(b).map(syn_number).map_err(|e| err_at(e, loc));
+                }
+                _ => {}
+            }
+        }
         // Concatenación de texto: un operando texto coerciona al otro si es un escalar
         // (número, bool). `nothing`, listas, mapas y bytes son error (v0.6.29): pegarlos
         // en silencio daba "xnothing" o un repr que nadie quería.
@@ -8889,8 +8929,8 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
         }
         // Aritmética complex (Batch 4): si alguno es Complex y ambos coercionan a
         // complex64 (Number→real, promoción). Va DESPUÉS de los concats de Text/List/Bytes
-        // (un `Complex + Text` sigue siendo concat de texto vía Display) y ANTES del camino
-        // de Number (G2: el tower no se perturba). Sólo +,-,*,/,**; otros ops caen al error.
+        // (un `Complex + Text` sigue siendo concat de texto vía Display).
+        // Sólo +,-,*,/,**; otros ops caen al error.
         if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Pow)
             && (matches!(left, SynValue::Complex(_)) || matches!(right, SynValue::Complex(_)))
         {
@@ -8914,8 +8954,8 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
         }
         // Aritmética vectorizada de arrays (Batch 5): elementwise + broadcasting, y
         // array⊕scalar. `*` es ELEMENTWISE (Hadamard), NO producto matricial (eso es
-        // matmul/dot). Va DESPUÉS de los concats de Text/List/Bytes y de la rama Complex,
-        // y ANTES del camino Number (G2: el tower no se perturba). `array_binop` devuelve
+        // matmul/dot). Va DESPUÉS de los concats de Text/List/Bytes y de la rama Complex
+        // para operandos con al menos un array. `array_binop` devuelve
         // none si ningún operando es array → sigue al camino normal. El chequeo de array va acá y no
         // sólo adentro: si LLVM no inlinea `array_binop` (rustc 1.99), cada suma pagaba la llamada.
         if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Pow | BinOp::FloorDiv | BinOp::Mod)
@@ -8929,45 +8969,6 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
         if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) {
             if let Some(r) = crate::temporal::binop(&left, op.as_str(), &right) {
                 return r;
-            }
-        }
-        // Aritmética — por el camino FALIBLE: mezclar Decimal con Float es un error
-        // claro. Int/Big mezclan libremente con ambos.
-        if let (SynValue::Number(a), SynValue::Number(b)) = (&left, &right) {
-            match op {
-                BinOp::Add => return a.checked_add(b).map(syn_number).map_err(|e| err_at(e, loc)),
-                BinOp::Sub => return a.checked_sub(b).map(syn_number).map_err(|e| err_at(e, loc)),
-                BinOp::Mul => return a.checked_mul(b).map(syn_number).map_err(|e| err_at(e, loc)),
-                BinOp::Div => {
-                    if Number::mixes_decimal_float(a, b) {
-                        return Err(err_at(MIX_DECIMAL_FLOAT, loc));
-                    }
-                    if b.is_zero() {
-                        return Err(err_at("Division by zero", loc));
-                    }
-                    return Ok(syn_number(a.div(b)));
-                }
-                BinOp::Mod => {
-                    return match a.checked_modulo(b) {
-                        Err(e) => Err(err_at(e, loc)),
-                        Ok(Some(n)) => Ok(syn_number(n)),
-                        Ok(None) => Err(err_at("Modulo by zero", loc)),
-                    }
-                }
-                BinOp::FloorDiv => {
-                    return match a.checked_floor_div(b) {
-                        Err(e) => Err(err_at(e, loc)),
-                        Ok(Some(n)) => Ok(syn_number(n)),
-                        Ok(None) => Err(err_at("Division by zero", loc)),
-                    }
-                }
-                BinOp::Pow => {
-                    if a.is_zero() && b.is_negative() {
-                        return Err(err_at("Zero cannot be raised to a negative power", loc));
-                    }
-                    return a.checked_pow(b).map(syn_number).map_err(|e| err_at(e, loc));
-                }
-                _ => {}
             }
         }
         // Comparación de igualdad. `==`/`!=` dan error al comparar un decimal con un float,
@@ -12889,6 +12890,15 @@ impl Iterator for RangeIter {
     type Item = i64;
     fn next(&mut self) -> Option<i64> {
         let i = self.next?;
+        if self.step == 1 {
+            if i >= self.hi {
+                self.next = None;
+                return None;
+            }
+            // i < hi <= i64::MAX garantiza que el siguiente entero existe.
+            self.next = Some(i + 1);
+            return Some(i);
+        }
         let inside = if self.step > 0 { i < self.hi } else { i > self.hi };
         if !inside {
             self.next = None;
