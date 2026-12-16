@@ -3,6 +3,30 @@
 Comparación local contra 0.6.72 en Windows x86-64 GNU, opt-level 1,
 sin LTO ni compilación incremental. Pendiente de validar con PGO.
 
+## Comparación directa de ad571f4 con 0.6.72
+
+El [perf-guard de ad571f4](https://github.com/kitecosmic/synsema/actions/runs/49903288243/job/153796281606)
+pasó con el límite original de 0.300 %. Frente al ancla fija, d_prop4 con JIT
+quedó en +0.002 % (47 001 036 instrucciones) y s_words con JIT en −6.185 %.
+En b9151fc, d_prop4 había registrado 47 354 829 instrucciones (+0.754 %).
+
+Medianas de 21 pares alternados con integer_maps.syn, tras separar el retorno
+de la lectura de propiedades fijas del acceso mutable por posición.
+
+| Fase (ms) | JIT 0.6.72 | JIT ad571f4 | VM 0.6.72 | VM ad571f4 |
+| --- | ---: | ---: | ---: | ---: |
+| Conteo | 25.895 | 22.058 | 53.651 | 48.855 |
+| Lectura | 30.283 | 20.383 | 28.431 | 18.441 |
+| Actualización anidada | 94.254 | 47.067 | 90.941 | 43.668 |
+
+La suma y el hash coincidieron en las 84 ejecuciones. En cinco corridas de
+BPE el entrenamiento pasó de 4.417 a 4.336 s con JIT y de 4.427 a 4.320 s
+en VM. La referencia Python tardó 1.594 s. El efecto en BPE queda pendiente
+de confirmación en el perfil de distribución.
+
+En 13 pares con map_lifecycle.syn frente a b9151fc la inserción de 32 768
+claves pasó de 9.811 a 8.770 ms con JIT y de 10.642 a 9.149 ms en VM.
+
 ## Cuarta iteración · Inserción con una búsqueda
 
 Experimento aislado en Windows con rustc -O, IndexMap, KeyHasher y SynValue.
