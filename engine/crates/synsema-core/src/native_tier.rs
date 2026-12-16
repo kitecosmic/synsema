@@ -397,9 +397,11 @@ impl SiteIc {
         match obj {
             SynValue::List(l) if idx_tag == TAG_INT => {
                 let items = l.borrow();
-                match crate::interpreter::resolve_index(idx_bits, items.len()) {
-                    Some(j) => peek_elem(&items, j),
-                    None => NPeek::MISS,
+                // elem ya verifica el límite superior. Sólo un índice negativo necesita el largo.
+                let index = if idx_bits < 0 { idx_bits + items.len() as i64 } else { idx_bits };
+                match usize::try_from(index) {
+                    Ok(j) => peek_elem(&items, j),
+                    Err(_) => NPeek::MISS,
                 }
             }
             SynValue::Map(m) => {
@@ -486,16 +488,15 @@ pub fn list_body(v: &SynValue) -> Option<(*const ListRef, usize)> {
 
 /// El elemento `i` de una lista (la vuelta de un `each`); `MISS` si ya no está.
 pub fn list_elem(l: &ListRef, i: i64) -> NPeek {
-    let items = l.borrow();
-    match usize::try_from(i).ok().filter(|j| *j < items.len()) {
-        Some(j) => peek_elem(&items, j),
-        None => NPeek::MISS,
+    match usize::try_from(i) {
+        Ok(j) => peek_elem(&l.borrow(), j),
+        Err(_) => NPeek::MISS,
     }
 }
 
-/// F4.8e: el elemento `j` (que existe) como lo ve el código nativo: un número sin caja, sus bits; un
+/// F4.8e: el elemento `j` como lo ve el código nativo: un número sin caja, sus bits; un
 /// valor, `peek` (con caja, la dirección donde vive en la lista).
-#[inline]
+#[inline(always)]
 fn peek_elem(items: &crate::synlist::SynList, j: usize) -> NPeek {
     use crate::synlist::Elem;
     match items.elem(j) {

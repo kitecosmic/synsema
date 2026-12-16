@@ -12,9 +12,10 @@ task bench(xs)
     set xs[1] to "mixed"
     let mixedAt be now()
     let matches be 0
-    each i in range(0, 100000)
+    each i in range(0, min(100000, present))
         when get(xs, i, nothing) == lastValue
             set matches to matches + 1
     give {"read": readAt - start, "update": updated - readAt, "mixed": mixedAt - updated, "result": [present, missing, sample, xs[0], xs[1], xs[-1], matches]}
 
-print(json_encode(bench(range(0, 1000000))))
+let n be int(get(args(), 0, "1024"))
+print(json_encode(bench(range(0, n))))

@@ -14,6 +14,15 @@ Un valor de otro tipo exige materializar los elementos generales.
 
 ## Un millón de elementos
 
+Los programas usan 1 024 elementos por defecto para que la prueba de carga
+con etiquetas ejercite las mismas operaciones. Para reproducir las mediciones
+de enteros desde la raíz del repositorio se indica el tamaño por argumento.
+
+```sh
+synsema run engine/perf/fixtures/compact_lists.syn -- 1000000
+synsema run engine/perf/fixtures/list_operations.syn -- 200000
+```
+
 La [prueba](fixtures/compact_lists.syn) mide get del último elemento, count,
 count_missing y un slice de ocho elementos juntos. El recorrido final de
 100 000 posiciones verifica el resultado y da tiempo al muestreo de memoria.
@@ -44,3 +53,22 @@ incluyen el rango de entrada y la ejecución de la función por elemento.
 Las pruebas locales del núcleo y la biblioteca estándar sumaron 1 654 casos
 aprobados y tres omitidos. Se comprobó la misma salida de cinco casos de
 alias, límites, escritura mixta e iteración con JIT y VM, con y sin etiquetas.
+
+## Operaciones sobre 200 000 elementos
+
+La [prueba de operaciones](fixtures/list_operations.syn) mide dos fases. La primera
+invierte, inserta, concatena y aplana. La segunda busca el primer elemento por
+index_of e in y ordena la lista invertida. El pico incluye la serialización
+para el hash, fuera del intervalo de las dos fases. Medianas de siete pares
+alternados. Para flotantes y booleanos se usaron las mismas funciones de apply
+que en la prueba anterior sobre el rango de 200 000 elementos.
+
+| Tipo | Construcción, ms (anterior → actual) | Búsqueda y orden, ms | Pico RSS, MiB |
+| --- | ---: | ---: | ---: |
+| Enteros | 19.570 → 3.418 | 6.518 → 0.532 | 82.68 → 49.63 |
+| Booleanos | 16.774 → 0.566 | 13.503 → 0.628 | 89.70 → 41.72 |
+| Flotantes | 17.158 → 2.816 | 6.471 → 0.625 | 94.46 → 66.37 |
+
+Coincidieron los hashes en las 42 ejecuciones. La segunda fase recibe una
+lista que ahora conserva el almacenamiento compacto al invertirla. El resultado
+mide el efecto conjunto de las operaciones, no la velocidad de sort por separado.

@@ -11,6 +11,7 @@ Versions follow the release tags (`v0.6.24`, `v0.6.25`, …). Dates are the rele
 ## v0.6.74
 
 - Keep compact lists in their original storage during indexed reads, same-type writes, get, count, count_missing, contains and slice. Homogeneous boolean results from append and apply use one byte per element. A mixed write converts the list to general values.
+- Preserve compact storage through reverse, compatible insertions and concatenations, flatten and boolean sorting. Membership checks, index_of and join can read compact elements directly.
 
 ## v0.6.73
 
