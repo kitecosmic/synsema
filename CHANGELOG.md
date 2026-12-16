@@ -11,6 +11,7 @@ Versions follow the release tags (`v0.6.24`, `v0.6.25`, …). Dates are the rele
 ## v0.6.73
 
 - Avoid temporary strings when indexing maps or updating nested entries with text and integer keys in the interpreter. Integer keys still use their canonical decimal spelling.
+- Reuse the validated position on cached map writes and use the same decimal formatter for integer keys in the JIT and interpreter.
 
 ## v0.6.72
 

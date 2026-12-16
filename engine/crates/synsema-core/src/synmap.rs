@@ -1141,7 +1141,7 @@ impl MapObj {
                 return self.vals.get(ic.slot.get() as usize);
             }
         }
-        self.get_cached_slow(key, ic)
+        self.get_cached_slow(key, ic).map(|(_, value)| value)
     }
 
     /// Como [`MapObj::get_cached`] para un sitio cuya clave puede cambiar (`m[k]`): con la forma que
@@ -1156,7 +1156,7 @@ impl MapObj {
                 }
             }
         }
-        self.get_cached_slow(key, ic)
+        self.get_cached_slow(key, ic).map(|(_, value)| value)
     }
 
     /// El lugar de `key` para escribirlo (`set m.k`, el camino de un `set`, F4.6a), con la caché
@@ -1185,19 +1185,16 @@ impl MapObj {
         self.get_cached_mut_slow(key, ic)
     }
 
-    /// Llena la caché como la lectura y da el lugar por el camino de siempre (una forma: su
-    /// posición en línea; lo demás, `get_mut`).
+    /// La posición validada sigue siendo válida al hacer única la tabla:
+    /// la copia conserva el orden. No volver a buscar la clave por hash.
     #[inline(never)]
     fn get_cached_mut_slow(&mut self, key: &str, ic: &MapIc) -> Option<&mut SynValue> {
-        self.get_cached_slow(key, ic)?;
-        if matches!(self.layout.as_deref(), Some(Node::Shape(_))) {
-            return self.vals.get_mut(ic.slot.get() as usize);
-        }
-        self.get_mut(key)
+        let (i, _) = self.get_cached_slow(key, ic)?;
+        self.get_index_mut(i).map(|(_, value)| value)
     }
 
     #[inline(never)]
-    fn get_cached_slow(&self, key: &str, ic: &MapIc) -> Option<&SynValue> {
+    fn get_cached_slow(&self, key: &str, ic: &MapIc) -> Option<(usize, &SynValue)> {
         let l = self.layout.as_ref()?;
         match &**l {
             Node::Shape(s) => {
@@ -1205,13 +1202,13 @@ impl MapObj {
                 ic.shape.set(addr(l));
                 ic.slot.set(i as u32);
                 drop(ic.pin.replace(Some(l.clone())));
-                Some(&self.vals[i])
+                Some((i, &self.vals[i]))
             }
             Node::Dict(d) => {
                 let c = ic.slot.get() as usize;
                 if let Some((k, v)) = d.get_index(c) {
                     if k.as_str() == key {
-                        return Some(v);
+                        return Some((c, v));
                     }
                 }
                 let (i, _, v) = d.get_full(key)?;
@@ -1221,9 +1218,9 @@ impl MapObj {
                 ic.shape.set(0);
                 drop(ic.pin.take());
                 ic.slot.set(i as u32);
-                Some(v)
+                Some((i, v))
             }
-            Node::Grown { .. } => self.get(key),
+            Node::Grown { .. } => self.get_full(key).map(|(i, _, value)| (i, value)),
         }
     }
 }
@@ -1735,6 +1732,27 @@ mod tests {
                 assert_eq!(as_int(m.get_cached_key(&k, &moving)), as_int(m.get(&k)), "{}", k);
             }
         }
+    }
+
+    #[test]
+    fn cached_writes_follow_keys_after_reordering() {
+        let cache = MapIc::default();
+        let mut map = SynMap::new();
+        for i in 0..=MAX_SHAPED {
+            map.insert(i.to_string(), syn_int(i as i64));
+        }
+        let shared = map.into_ref();
+        let mut map = shared.borrow_mut();
+        let before = map.to_map();
+        *map.get_cached_key_mut("1", &cache).unwrap() = syn_int(100);
+        assert_eq!(int(before.get("1").unwrap()), 1);
+        map.shift_remove("0");
+        map.insert("0", syn_int(0));
+        *map.get_cached_key_mut("1", &cache).unwrap() = syn_int(101);
+        *map.get_cached_key_mut("0", &cache).unwrap() = syn_int(102);
+        assert_eq!(int(map.get("1").unwrap()), 101);
+        assert_eq!(int(map.get("2").unwrap()), 2);
+        assert_eq!(int(map.last().unwrap().1), 102);
     }
 
     /// `Borrow<str>` exige que la clave hashee como su texto: si no, `get("x")` no la encuentra.

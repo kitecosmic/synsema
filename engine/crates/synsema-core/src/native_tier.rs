@@ -429,14 +429,17 @@ impl SiteIc {
     }
 }
 
+/// Espacio temporal del llamador para la representación decimal de una clave.
+pub use itoa::Buffer as KeyBuffer;
+
 /// F4.8d2: `get(obj, idx, …)` como `b_get` en lo que hace sin errores: un mapa con una clave de texto
 /// (`to_string` de un texto es el texto) o una lista con un `Int` (negativos desde el final); si no
 /// está, `ABSENT`. Lo demás (otra clave, otra colección: la VM da el resultado o el error), `MISS`.
 ///
 /// v0.6.63: un mapa acepta también una clave **entera** (es su texto decimal, como en el
-/// tree-walker: `b_get` hace `to_string()` de la clave). Antes era un `MISS`: el nivel nativo
+/// intérprete con `itoa`). Antes era un `MISS`: el nivel nativo
 /// salía a la VM en cada lectura de un mapa con clave entera (y la unidad se descartaba).
-pub fn get_item(obj: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>, buf: &mut [u8; 20]) -> NPeek {
+pub fn get_item(obj: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>, buf: &mut KeyBuffer) -> NPeek {
     let absent = NPeek { tag: TAG_ABSENT, bits: 0, ptr: std::ptr::null() };
     match obj {
         SynValue::List(l) if idx_tag == TAG_INT => {
@@ -461,18 +464,18 @@ pub fn get_item(obj: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynVal
 ///
 /// v0.6.63: un mapa tiene claves de **texto** (`Key(SynText)`, `synmap.rs:41`): un índice entero
 /// es su texto decimal (`m[1]` y `m["1"]` son la misma clave), que es lo mismo que hace el
-/// tree-walker (`b_get` y `set_leaf_index` hacen `to_string()` de la clave). El entero se escribe
+/// intérprete con `itoa`. El entero se escribe
 /// en `buf` (la pila del que llama) y la clave se presta de ahí: sin reservar memoria y sin
 /// cambiar el tamaño del valor de retorno.
 ///
 /// Lo que no es texto ni entero (un float, un valor con caja) sale a la VM, que lo resuelve como
 /// siempre: su `Display` necesita memoria propia y el nivel nativo no la pide.
-fn map_key<'a>(tag: i64, bits: i64, idx: Option<&'a SynValue>, buf: &'a mut [u8; 20]) -> Option<&'a str> {
+fn map_key<'a>(tag: i64, bits: i64, idx: Option<&'a SynValue>, buf: &'a mut KeyBuffer) -> Option<&'a str> {
     match idx {
         Some(SynValue::Text(t)) => Some(t.as_str()),
         Some(_) => None,
         None => match tag {
-            TAG_INT => Some(crate::interpreter::int_digits(bits, buf)),
+            TAG_INT => Some(buf.format(bits)),
             TAG_BOOL => Some(if bits != 0 { "true" } else { "false" }),
             TAG_NOTHING => Some("nothing"),
             _ => None,
@@ -566,7 +569,7 @@ pub fn path_root(slot: &mut SynValue) -> bool {
 ///
 /// v0.6.63: el texto del índice puede ser el **decimal de un entero** (la clave de un mapa es
 /// texto); antes, un índice entero en un mapa era `None` y el nivel nativo salía a la VM.
-fn path_key<'a>(site: &'a SiteIc, tag: i64, bits: i64, idx: Option<&'a SynValue>, buf: &'a mut [u8; 20]) -> Option<&'a str> {
+fn path_key<'a>(site: &'a SiteIc, tag: i64, bits: i64, idx: Option<&'a SynValue>, buf: &'a mut KeyBuffer) -> Option<&'a str> {
     match &site.key {
         Some(k) => Some(&**k),
         None => map_key(tag, bits, idx, buf),
@@ -576,7 +579,7 @@ fn path_key<'a>(site: &'a SiteIc, tag: i64, bits: i64, idx: Option<&'a SynValue>
 /// `PathStep`: el lugar de adentro de `parent` (una lista con un `Int` en rango, o un mapa que no es
 /// de un módulo con la clave puesta), único (`make_unique`); su dirección. Vale hasta la próxima
 /// escritura del mismo contenedor.
-pub fn path_step(parent: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>, site: &SiteIc, buf: &mut [u8; 20]) -> Option<*mut SynValue> {
+pub fn path_step(parent: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>, site: &SiteIc, buf: &mut KeyBuffer) -> Option<*mut SynValue> {
     match parent {
         SynValue::List(l) if idx_tag == TAG_INT => {
             // (Entrar a un elemento para escribir adentro: sólo en una lista de valores; una sin caja
@@ -605,7 +608,7 @@ pub fn path_step(parent: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&Sy
 
 /// `PathSet` (la hoja): en una lista con un `Int` en rango, o en un mapa que no es de un módulo con
 /// la clave ya puesta, `v` reemplaza lo que había.
-pub fn path_set(parent: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>, site: &SiteIc, v: SynValue, buf: &mut [u8; 20]) -> bool {
+pub fn path_set(parent: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>, site: &SiteIc, v: SynValue, buf: &mut KeyBuffer) -> bool {
     match parent {
         SynValue::List(l) if idx_tag == TAG_INT => {
             let mut items = l.borrow_mut();
