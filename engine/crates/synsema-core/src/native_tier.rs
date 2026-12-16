@@ -393,7 +393,13 @@ impl SiteIc {
     /// `obj[idx]` como el camino rápido de `GetIndex` en la VM: una lista con un `Int` (índices
     /// negativos como siempre), un mapa con una clave de texto (la del sitio, o `idx`). Lo demás
     /// (fuera de rango, clave que falta, otro tipo) no lo hace: `MISS`.
-    pub fn index(&self, obj: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>) -> NPeek {
+    pub fn index<'a>(
+        obj: &SynValue,
+        idx_tag: i64,
+        idx_bits: i64,
+        idx: Option<&SynValue>,
+        site: impl FnOnce() -> Option<&'a SiteIc>,
+    ) -> NPeek {
         match obj {
             SynValue::List(l) if idx_tag == TAG_INT => {
                 let items = l.borrow();
@@ -405,12 +411,14 @@ impl SiteIc {
                 }
             }
             SynValue::Map(m) => {
-                let key: &str = match (&self.key, idx) {
+                // Sólo el mapa necesita la caché de claves del sitio.
+                let Some(site) = site() else { return NPeek::MISS };
+                let key: &str = match (&site.key, idx) {
                     (Some(k), _) => k,
                     (None, Some(SynValue::Text(t))) => t,
                     _ => return NPeek::MISS,
                 };
-                match m.borrow().get_cached_key(key, &self.ic) {
+                match m.borrow().get_cached_key(key, &site.ic) {
                     Some(v) => peek(v),
                     None => NPeek::MISS,
                 }

@@ -8822,8 +8822,16 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
                         None => {}
                     }
                 }
-                match &left {
-                    SynValue::Text(l) => return Ok(syn_text(format!("{}{}", l, right))),
+                match left {
+                    SynValue::Text(mut text) => {
+                        // Reutiliza el acumulador para escalares. Los huecos también admiten
+                        // valores que la concatenación común rechaza, como nothing.
+                        if !text_add_piece(&mut text, &right) {
+                            use std::fmt::Write;
+                            let _ = write!(text, "{}", right);
+                        }
+                        return Ok(SynValue::Text(text));
+                    }
                     // v0.6.44 (auditoría A2): después de un hueco con un secret lo acumulado es un
                     // secret, y el hueco siguiente es igual de template: su texto, como sin secret.
                     // Lo demás (sellado, bytes no UTF-8) lo decide `secret_concat`.

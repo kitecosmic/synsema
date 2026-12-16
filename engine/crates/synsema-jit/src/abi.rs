@@ -136,9 +136,9 @@ pub(crate) extern "C" fn synsema_jit_index(ctx: *mut Ctx, obj: *const SynValue, 
         // SAFETY: `obj` e `idx` son nulos o direcciones de valores vivos que no cambian durante la
         // llamada nativa (ver el comienzo del módulo; `check_pointers` verifica su procedencia).
         let (obj, idx) = unsafe { (obj.as_ref(), idx.as_ref()) };
-        match (obj, c.site(site)) {
-            (Some(o), Some(s)) => s.index(o, tag, bits, idx),
-            _ => NPeek::MISS,
+        match obj {
+            Some(o) => SiteIc::index(o, tag, bits, idx, || c.site(site)),
+            None => NPeek::MISS,
         }
     })
 }

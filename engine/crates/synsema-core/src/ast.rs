@@ -187,6 +187,7 @@ pub enum BinOp {
 }
 
 impl BinOp {
+    #[inline(always)]
     pub fn as_str(self) -> &'static str {
         match self {
             BinOp::Add => "+",

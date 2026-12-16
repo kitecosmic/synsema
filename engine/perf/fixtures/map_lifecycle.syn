@@ -17,4 +17,5 @@ task bench(n)
     let mixed be now()
     give {"insert": inserted - start, "items": listed - inserted, "json": serialized - listed, "mixed": mixed - serialized, "size": length(counts), "hash": text(sha256(json_encode([entries, encoded, counts])))}
 
-print(json_encode(bench(32768)))
+let n be int(get(args(), 0, "1024"))
+print(json_encode(bench(n)))

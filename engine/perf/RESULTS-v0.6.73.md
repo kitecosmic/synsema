@@ -47,7 +47,7 @@ El cambio en SynMap comparte la inserción de cadenas prestadas y textos de Syns
 Al faltar una clave, conserva el hash y la entrada vacante obtenida en la consulta.
 El hash corresponde al texto exacto que se guarda por el contrato Borrow<str>.
 
-Contra b9151fc, 13 pares con [map_lifecycle.syn](fixtures/map_lifecycle.syn),
+Contra b9151fc, 13 pares con [map_lifecycle.syn](fixtures/map_lifecycle.syn) (ejecutar con `-- 32768`),
 32 768 entradas. Medianas en ms antes del ajuste del retorno de propiedades fijas.
 
 | Fase | JIT base | JIT candidata | VM base | VM candidata |
