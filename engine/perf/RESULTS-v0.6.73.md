@@ -3,6 +3,31 @@
 Comparación local contra 0.6.72 en Windows x86-64 GNU, opt-level 1,
 sin LTO ni compilación incremental. Pendiente de validar con PGO.
 
+## Tercera iteración · Índices enteros hasta el mapa
+
+La VM reconocía índices de texto en sus instrucciones de acceso a mapas.
+Para un entero, incluso una actualización anidada simple recorría el camino
+general del intérprete. El JIT convertía el índice antes de entregarlo al mapa.
+Ahora ambos pasan el entero a MapObj para consultar, modificar o asignar.
+La tabla mantiene claves de texto y el mapa decide cómo resolver un entero.
+Los módulos y las vistas protegidas siguen la ruta general en las escrituras.
+
+Comparación directa con 8c029ab, 21 pares alternados, mismo perfil local.
+Medianas de 102 400 operaciones por fase con integer_maps.syn.
+
+| Fase | JIT 8c029ab | JIT actual | VM 8c029ab | VM actual |
+| --- | ---: | ---: | ---: | ---: |
+| Conteo (ms) | 21.837 | 20.700 | 49.384 | 46.932 |
+| Lectura (ms) | 21.166 | 19.333 | 19.518 | 17.793 |
+| Actualización anidada (ms) | 75.080 | 43.788 | 72.682 | 41.415 |
+| Pico residente (MiB) | 14.777 | 14.773 | 11.125 | 11.070 |
+
+Las 84 ejecuciones coincidieron en suma y hash. Se contrastaron también los
+nueve tamaños con 0.6.72 en los cuatro modos. El siguiente experimento debe
+comparar el coste de guardar índices numéricos con el de materializar texto
+al enumerar, serializar o mezclar claves. Las pruebas de una tabla aislada
+no incluyen esos costes.
+
 ## Segunda iteración · Acceso por posición validada
 
 En diccionarios, la escritura por caché buscaba una clave y después repetía

@@ -772,6 +772,21 @@ impl MapObj {
         self.get_full(k).map(|(_, _, v)| v)
     }
     #[inline]
+    pub(crate) fn get_int(&self, key: i64) -> Option<&SynValue> {
+        self.get(itoa::Buffer::new().format(key))
+    }
+
+    #[inline]
+    pub(crate) fn get_int_mut(&mut self, key: i64) -> Option<&mut SynValue> {
+        self.get_mut(itoa::Buffer::new().format(key))
+    }
+
+    #[inline]
+    pub(crate) fn set_int(&mut self, key: i64, value: SynValue) -> Option<SynValue> {
+        self.set(itoa::Buffer::new().format(key), value)
+    }
+
+    #[inline]
     pub fn get_key_value(&self, k: &str) -> Option<(&Key, &SynValue)> {
         self.get_full(k).map(|(_, k, v)| (k, v))
     }
@@ -850,7 +865,7 @@ impl MapObj {
                 None
             }
             SynValue::Number(crate::number::Number::Int(i)) => {
-                self.set(itoa::Buffer::new().format(*i), v)
+                self.set_int(*i, v)
             }
             other => self.set(&other.to_string(), v),
         }

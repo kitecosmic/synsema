@@ -228,8 +228,7 @@ pub(crate) extern "C" fn synsema_jit_get(ctx: *mut Ctx, obj: *const SynValue, ta
             // v0.6.63: una clave entera es su texto decimal; el texto se arma en este búfer (la pila),
             // sin reservar memoria.
             Some(o) => {
-                let mut buf = native_tier::KeyBuffer::new();
-                native_tier::get_item(o, tag, bits, idx, &mut buf)
+                native_tier::get_item(o, tag, bits, idx)
             }
             None => NPeek::MISS,
         }
@@ -307,8 +306,7 @@ pub(crate) extern "C" fn synsema_jit_path_step(ctx: *mut Ctx, parent: *const Syn
         match (parent, c.site(site)) {
             // v0.6.63: una clave entera es su texto decimal; el texto se arma en este búfer (la pila).
             (Some(p), Some(s)) => {
-                let mut buf = native_tier::KeyBuffer::new();
-                native_tier::path_step(p, tag, bits, idx, s, &mut buf).map_or(0, |x| x as usize as i64)
+                native_tier::path_step(p, tag, bits, idx, s).map_or(0, |x| x as usize as i64)
             }
             _ => 0,
         }
@@ -336,8 +334,7 @@ pub(crate) extern "C" fn synsema_jit_path_set(
         match (parent, c.site(site)) {
             // v0.6.63: una clave entera es su texto decimal; el texto se arma en este búfer (la pila).
             (Some(p), Some(s)) => {
-                let mut buf = native_tier::KeyBuffer::new();
-                i64::from(native_tier::path_set(p, tag, bits, idx, s, v, &mut buf))
+                i64::from(native_tier::path_set(p, tag, bits, idx, s, v))
             }
             _ => 0,
         }

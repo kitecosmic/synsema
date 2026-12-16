@@ -3057,6 +3057,7 @@ impl Interpreter {
                     let o = self.opnd(&chunk, &env, base, obj, at)?;
                     let i = self.opnd(&chunk, &env, base, idx, at)?;
                     let found = match (&o, &i) {
+                        (SynValue::Map(m), SynValue::Number(Number::Int(k))) => m.borrow().get_int(*k).cloned(),
                         (SynValue::Map(m), SynValue::Text(k)) => m.borrow().get_cached_key(k, &chunk.key_ics[ic as usize]).cloned(),
                         (SynValue::List(l), SynValue::Number(Number::Int(k))) => {
                             let items = l.borrow();
@@ -4513,6 +4514,14 @@ impl Interpreter {
                         items[j].clone()
                     })
                 }
+                (SynValue::Map(m), SynValue::Number(Number::Int(k)))
+                    if module_env_of_map(m).is_none() && !is_trusted_view(m) =>
+                {
+                    m.borrow_mut().get_int_mut(*k).map(|slot| {
+                        make_unique(slot);
+                        slot.clone()
+                    })
+                }
                 (SynValue::Map(m), SynValue::Text(k)) if module_env_of_map(m).is_none() => {
                     m.borrow_mut().get_cached_key_mut(k, &chunk.key_ics[ic as usize]).map(|slot| {
                         make_unique(slot);
@@ -4583,6 +4592,12 @@ impl Interpreter {
                         }
                         None => false,
                     }
+                }
+                (SynValue::Map(m), SynValue::Number(Number::Int(k)))
+                    if module_env_of_map(m).is_none() && !is_trusted_view(m) =>
+                {
+                    m.borrow_mut().set_int(*k, v.clone());
+                    true
                 }
                 (SynValue::Map(m), SynValue::Text(k)) if module_env_of_map(m).is_none() => {
                     let mut b = m.borrow_mut();

@@ -11073,7 +11073,7 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
             SynValue::Map(m) => {
                 let mut buf = itoa::Buffer::new();
                 if let SynValue::Number(Number::Int(i)) = &args[1] {
-                    return Ok(m.borrow().get(buf.format(*i)).cloned().unwrap_or(default));
+                    return Ok(m.borrow().get_int(*i).cloned().unwrap_or(default));
                 }
                 let key = key_str(&args[1], &mut buf);
                 Ok(m.borrow().get(key.as_ref()).cloned().unwrap_or(default))

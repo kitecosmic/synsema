@@ -429,17 +429,14 @@ impl SiteIc {
     }
 }
 
-/// Espacio temporal del llamador para la representación decimal de una clave.
-pub use itoa::Buffer as KeyBuffer;
+/// Mantener el índice entero hasta que el mapa elija su representación.
+enum MapIndex<'a> {
+    Int(i64),
+    Text(&'a str),
+}
 
-/// F4.8d2: `get(obj, idx, …)` como `b_get` en lo que hace sin errores: un mapa con una clave de texto
-/// (`to_string` de un texto es el texto) o una lista con un `Int` (negativos desde el final); si no
-/// está, `ABSENT`. Lo demás (otra clave, otra colección: la VM da el resultado o el error), `MISS`.
-///
-/// v0.6.63: un mapa acepta también una clave **entera** (es su texto decimal, como en el
-/// intérprete con `itoa`). Antes era un `MISS`: el nivel nativo
-/// salía a la VM en cada lectura de un mapa con clave entera (y la unidad se descartaba).
-pub fn get_item(obj: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>, buf: &mut KeyBuffer) -> NPeek {
+/// Una clave ausente devuelve ABSENT. Los tipos no especializados vuelven a la VM.
+pub fn get_item(obj: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>) -> NPeek {
     let absent = NPeek { tag: TAG_ABSENT, bits: 0, ptr: std::ptr::null() };
     match obj {
         SynValue::List(l) if idx_tag == TAG_INT => {
@@ -450,8 +447,13 @@ pub fn get_item(obj: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynVal
             }
         }
         SynValue::Map(m) => {
-            let Some(key) = map_key(idx_tag, idx_bits, idx, buf) else { return NPeek::MISS };
-            match m.borrow().get(key) {
+            let Some(key) = map_key(idx_tag, idx_bits, idx) else { return NPeek::MISS };
+            let map = m.borrow();
+            let found = match key {
+                MapIndex::Int(i) => map.get_int(i),
+                MapIndex::Text(k) => map.get(k),
+            };
+            match found {
                 Some(v) => peek(v),
                 None => absent,
             }
@@ -460,24 +462,14 @@ pub fn get_item(obj: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynVal
     }
 }
 
-/// La clave de un mapa a partir de un índice: el texto del índice.
-///
-/// v0.6.63: un mapa tiene claves de **texto** (`Key(SynText)`, `synmap.rs:41`): un índice entero
-/// es su texto decimal (`m[1]` y `m["1"]` son la misma clave), que es lo mismo que hace el
-/// intérprete con `itoa`. El entero se escribe
-/// en `buf` (la pila del que llama) y la clave se presta de ahí: sin reservar memoria y sin
-/// cambiar el tamaño del valor de retorno.
-///
-/// Lo que no es texto ni entero (un float, un valor con caja) sale a la VM, que lo resuelve como
-/// siempre: su `Display` necesita memoria propia y el nivel nativo no la pide.
-fn map_key<'a>(tag: i64, bits: i64, idx: Option<&'a SynValue>, buf: &'a mut KeyBuffer) -> Option<&'a str> {
+fn map_key(tag: i64, bits: i64, idx: Option<&SynValue>) -> Option<MapIndex<'_>> {
     match idx {
-        Some(SynValue::Text(t)) => Some(t.as_str()),
+        Some(SynValue::Text(t)) => Some(MapIndex::Text(t.as_str())),
         Some(_) => None,
         None => match tag {
-            TAG_INT => Some(buf.format(bits)),
-            TAG_BOOL => Some(if bits != 0 { "true" } else { "false" }),
-            TAG_NOTHING => Some("nothing"),
+            TAG_INT => Some(MapIndex::Int(bits)),
+            TAG_BOOL => Some(MapIndex::Text(if bits != 0 { "true" } else { "false" })),
+            TAG_NOTHING => Some(MapIndex::Text("nothing")),
             _ => None,
         },
     }
@@ -569,17 +561,17 @@ pub fn path_root(slot: &mut SynValue) -> bool {
 ///
 /// v0.6.63: el texto del índice puede ser el **decimal de un entero** (la clave de un mapa es
 /// texto); antes, un índice entero en un mapa era `None` y el nivel nativo salía a la VM.
-fn path_key<'a>(site: &'a SiteIc, tag: i64, bits: i64, idx: Option<&'a SynValue>, buf: &'a mut KeyBuffer) -> Option<&'a str> {
+fn path_key<'a>(site: &'a SiteIc, tag: i64, bits: i64, idx: Option<&'a SynValue>) -> Option<MapIndex<'a>> {
     match &site.key {
-        Some(k) => Some(&**k),
-        None => map_key(tag, bits, idx, buf),
+        Some(k) => Some(MapIndex::Text(k)),
+        None => map_key(tag, bits, idx),
     }
 }
 
 /// `PathStep`: el lugar de adentro de `parent` (una lista con un `Int` en rango, o un mapa que no es
 /// de un módulo con la clave puesta), único (`make_unique`); su dirección. Vale hasta la próxima
 /// escritura del mismo contenedor.
-pub fn path_step(parent: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>, site: &SiteIc, buf: &mut KeyBuffer) -> Option<*mut SynValue> {
+pub fn path_step(parent: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>, site: &SiteIc) -> Option<*mut SynValue> {
     match parent {
         SynValue::List(l) if idx_tag == TAG_INT => {
             // (Entrar a un elemento para escribir adentro: sólo en una lista de valores; una sin caja
@@ -595,10 +587,15 @@ pub fn path_step(parent: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&Sy
             Some(std::ptr::from_mut(s))
         }
         // v0.6.63: el índice de un mapa puede ser un entero (su texto decimal es la clave).
-        SynValue::Map(m) if crate::interpreter::module_env_of_map(m).is_none() => {
-            let key = path_key(site, idx_tag, idx_bits, idx, buf)?;
+        SynValue::Map(m) if crate::interpreter::module_env_of_map(m).is_none()
+            && !crate::interpreter::is_trusted_view_map(m) => {
+            let key = path_key(site, idx_tag, idx_bits, idx)?;
             let mut b = m.borrow_mut();
-            let s = if site.prop { b.get_cached_mut(key, &site.ic) } else { b.get_cached_key_mut(key, &site.ic) }?;
+            let s = match key {
+                MapIndex::Int(i) => b.get_int_mut(i),
+                MapIndex::Text(k) if site.prop => b.get_cached_mut(k, &site.ic),
+                MapIndex::Text(k) => b.get_cached_key_mut(k, &site.ic),
+            }?;
             crate::interpreter::make_unique(s);
             Some(std::ptr::from_mut(s))
         }
@@ -608,7 +605,7 @@ pub fn path_step(parent: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&Sy
 
 /// `PathSet` (la hoja): en una lista con un `Int` en rango, o en un mapa que no es de un módulo con
 /// la clave ya puesta, `v` reemplaza lo que había.
-pub fn path_set(parent: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>, site: &SiteIc, v: SynValue, buf: &mut KeyBuffer) -> bool {
+pub fn path_set(parent: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>, site: &SiteIc, v: SynValue) -> bool {
     match parent {
         SynValue::List(l) if idx_tag == TAG_INT => {
             let mut items = l.borrow_mut();
@@ -621,9 +618,17 @@ pub fn path_set(parent: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&Syn
             }
         }
         // v0.6.63: el índice de un mapa puede ser un entero (su texto decimal es la clave).
-        SynValue::Map(m) if crate::interpreter::module_env_of_map(m).is_none() => {
-            let Some(key) = path_key(site, idx_tag, idx_bits, idx, buf) else { return false };
+        SynValue::Map(m) if crate::interpreter::module_env_of_map(m).is_none()
+            && !crate::interpreter::is_trusted_view_map(m) => {
+            let Some(key) = path_key(site, idx_tag, idx_bits, idx) else { return false };
             let mut b = m.borrow_mut();
+            let key = match key {
+                MapIndex::Int(i) => {
+                    b.set_int(i, v);
+                    return true;
+                }
+                MapIndex::Text(k) => k,
+            };
             let s = if site.prop { b.get_cached_mut(key, &site.ic) } else { b.get_cached_key_mut(key, &site.ic) };
             match s {
                 Some(s) => *s = v,
