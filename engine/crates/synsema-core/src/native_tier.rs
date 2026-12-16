@@ -501,6 +501,7 @@ fn peek_elem(items: &crate::synlist::SynList, j: usize) -> NPeek {
     match items.elem(j) {
         Some(Elem::Value(v)) => peek(v),
         Some(Elem::Int(x)) => NPeek { tag: TAG_INT, bits: x, ptr: std::ptr::null() },
+        Some(Elem::Bool(b)) => NPeek { tag: TAG_BOOL, bits: i64::from(b), ptr: std::ptr::null() },
         Some(Elem::Float(f)) => NPeek { tag: TAG_FLOAT, bits: f.to_bits() as i64, ptr: std::ptr::null() },
         None => NPeek::MISS,
     }

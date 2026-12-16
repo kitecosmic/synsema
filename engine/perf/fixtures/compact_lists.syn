@@ -1,0 +1,20 @@
+intent: "Measure homogeneous lists and the first mixed write"
+
+task bench(xs)
+    let start be now()
+    let lastValue be get(xs, -1, nothing)
+    let present be count(xs)
+    let missing be count_missing(xs)
+    let sample be slice(xs, 0, 8)
+    let readAt be now()
+    set xs[0] to lastValue
+    let updated be now()
+    set xs[1] to "mixed"
+    let mixedAt be now()
+    let matches be 0
+    each i in range(0, 100000)
+        when get(xs, i, nothing) == lastValue
+            set matches to matches + 1
+    give {"read": readAt - start, "update": updated - readAt, "mixed": mixedAt - updated, "result": [present, missing, sample, xs[0], xs[1], xs[-1], matches]}
+
+print(json_encode(bench(range(0, 1000000))))

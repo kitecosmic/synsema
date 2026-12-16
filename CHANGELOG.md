@@ -8,6 +8,10 @@ Each says what changed, why, and what to write instead.
 
 Versions follow the release tags (`v0.6.24`, `v0.6.25`, …). Dates are the release date.
 
+## v0.6.74
+
+- Keep compact lists in their original storage during indexed reads, same-type writes, get, count, count_missing, contains and slice. Homogeneous boolean results from append and apply use one byte per element. A mixed write converts the list to general values.
+
 ## v0.6.73
 
 - Avoid temporary strings when indexing maps or updating nested entries with text and integer keys in the interpreter. Integer keys still use their canonical decimal spelling.
