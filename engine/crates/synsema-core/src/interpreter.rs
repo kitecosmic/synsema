@@ -9321,7 +9321,8 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
                 }
             }
             SynValue::Map(m) => {
-                let key = idx.to_string();
+                let mut buf = itoa::Buffer::new();
+                let key = key_str(&idx, &mut buf);
                 match m.borrow().get(&key) {
                     Some(v) => Ok(v.clone()),
                     None => Err(err_at(format!("Map has no key '{}'", key), loc)),
@@ -9330,7 +9331,8 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
             // v0.6.51: un valor del servidor (`render`, `respond`, `ok`…) se lee como el mapa que
             // dice ser: `r["body"]` es `r.body`.
             SynValue::Server(s) => {
-                let key = idx.to_string();
+                let mut buf = itoa::Buffer::new();
+                let key = key_str(&idx, &mut buf);
                 s.get_field(&key).ok_or_else(|| err_at(format!("Map has no key '{}'", key), loc))
             }
             // `b[i]` → entero (valor del byte 0..=255); negativos desde el final.
@@ -9717,11 +9719,13 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
                         f(&mut items[j])
                     }
                     SynValue::Map(m) => {
+                        let mut buf = itoa::Buffer::new();
+                        let key = key_str(&idx, &mut buf);
                         if let Some(menv) = module_env_of_map(m) {
-                            package_export_guard(&menv, &idx.to_string(), self.cur_pkg, loc)?;
+                            package_export_guard(&menv, &key, self.cur_pkg, loc)?;
                         }
                         let mut map = m.borrow_mut();
-                        let slot = map.get_mut(&idx.to_string()).ok_or_else(lost)?;
+                        let slot = map.get_mut(&key).ok_or_else(lost)?;
                         make_unique(slot);
                         f(slot)
                     }
@@ -11067,11 +11071,11 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
             // (a su `Display`). Antes cada llamada hacía `to_string()` y reservaba memoria,
             // aunque la clave ya fuera texto: en un bucle de conteo son una reserva por vuelta.
             SynValue::Map(m) => {
+                let mut buf = itoa::Buffer::new();
                 if let SynValue::Number(Number::Int(i)) = &args[1] {
-                    let mut buf = [0u8; 20];
-                    return Ok(m.borrow().get(int_digits(*i, &mut buf)).cloned().unwrap_or(default));
+                    return Ok(m.borrow().get(buf.format(*i)).cloned().unwrap_or(default));
                 }
-                let key = key_str(&args[1]);
+                let key = key_str(&args[1], &mut buf);
                 Ok(m.borrow().get(key.as_ref()).cloned().unwrap_or(default))
             }
             SynValue::List(l) => {
@@ -11080,7 +11084,8 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
                 Ok(resolve_index(i, items.len()).map(|j| items[j].clone()).unwrap_or(default))
             }
             SynValue::Server(sv) => {
-                let key = key_str(&args[1]);
+                let mut buf = itoa::Buffer::new();
+                let key = key_str(&args[1], &mut buf);
                 Ok(sv.get_field(key.as_ref()).unwrap_or(default))
             }
             other => Err(err(format!("get() reads a map or a list, got {}", other.type_name()))),
@@ -13929,10 +13934,10 @@ fn raw_str(v: &SynValue) -> String {
 /// La clave de una búsqueda en un mapa: el texto **tal cual**, o el `Display` del valor (un entero
 /// es su texto decimal, y por eso `m[1]` y `m["1"]` son la misma clave).
 ///
-/// v0.6.63: el texto se presta; sólo un valor que no es texto reserva memoria para su clave.
-/// Antes, cada llamada de `get` hacía `to_string()` sobre la clave: una reserva por llamada.
-fn key_str(v: &SynValue) -> std::borrow::Cow<'_, str> {
+/// Presta el texto original o los dígitos decimales del buffer de la llamada.
+fn key_str<'a>(v: &'a SynValue, buf: &'a mut itoa::Buffer) -> std::borrow::Cow<'a, str> {
     match v {
+        SynValue::Number(Number::Int(i)) => std::borrow::Cow::Borrowed(buf.format(*i)),
         SynValue::Text(t) => std::borrow::Cow::Borrowed(t.as_str()),
         other => std::borrow::Cow::Owned(other.to_string()),
     }
@@ -15444,6 +15449,32 @@ print(loopy(4))";
     fn lambda_extra_args_are_an_error() {
         let r = run_source("let f be (x) => x\nprint(text(f(1, 2, 3)))", "<test>");
         assert!(!r.success && r.errors.iter().any(|e| e.contains("takes 1 argument, got 3")), "{:?}", r.errors);
+    }
+
+    #[test]
+    fn integer_map_keys_preserve_spelling_and_order() {
+        let lines = out(r#"
+let m be {"01": "p", "-0": "z"}
+set m[1] to 1
+set m["1"] to 2
+set m[0] to 3
+set m[-7] to {"hits": 1}
+set m[-7].hits to 9
+set m[9223372036854775807] to 4
+set m[-9223372036854775808] to 5
+print(m[1])
+set m to remove(m, 1)
+set m[1] to 6
+print(keys(m))
+print(items(m)[6].key)
+print(get(m, -7, nothing).hits)
+"#);
+        assert_eq!(lines, vec![
+            "2",
+            r#"["01", "-0", "0", "-7", "9223372036854775807", "-9223372036854775808", "1"]"#,
+            "1",
+            "9",
+        ]);
     }
 
     #[test]

@@ -1,0 +1,23 @@
+intent: "Measure integer map counts, indexed reads and nested writes"
+
+task bench(n)
+    let counts be {}
+    let nested be {}
+    each i in range(0, 512)
+        set nested[i - 256] to {"hits": 0}
+    let start be now()
+    each i in range(0, n)
+        let k be (i % 512) - 256
+        set counts[k] to get(counts, k, 0) + 1
+    let counted be now()
+    let total be 0
+    each i in range(0, n)
+        set total to total + counts[(i % 512) - 256]
+    let readAt be now()
+    each i in range(0, n)
+        let k be (i % 512) - 256
+        set nested[k].hits to nested[k].hits + 1
+    let finished be now()
+    give {"count": counted - start, "read": readAt - counted, "nested": finished - readAt, "total": total, "hash": text(sha256(json_encode([counts, nested])))}
+
+print(json_encode(bench(102400)))

@@ -850,8 +850,7 @@ impl MapObj {
                 None
             }
             SynValue::Number(crate::number::Number::Int(i)) => {
-                let mut buf = [0u8; 20];
-                self.set(crate::interpreter::int_digits(*i, &mut buf), v)
+                self.set(itoa::Buffer::new().format(*i), v)
             }
             other => self.set(&other.to_string(), v),
         }

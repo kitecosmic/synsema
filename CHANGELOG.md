@@ -8,6 +8,10 @@ Each says what changed, why, and what to write instead.
 
 Versions follow the release tags (`v0.6.24`, `v0.6.25`, …). Dates are the release date.
 
+## v0.6.73
+
+- Avoid temporary strings when indexing maps or updating nested entries with text and integer keys in the interpreter. Integer keys still use their canonical decimal spelling.
+
 ## v0.6.72
 
 - Accelerate exp on contiguous f32 arrays with at least 64 elements on supported x86-64 CPUs. Blocks near rounding boundaries or outside the fast range use the scalar implementation. Other formats and architectures retain the existing path.
