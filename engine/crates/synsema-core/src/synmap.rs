@@ -831,39 +831,40 @@ impl MapObj {
     /// tirarla); si no, la agrega al final. Mismo resultado que `insert`.
     #[inline]
     pub fn set(&mut self, k: &str, v: SynValue) -> Option<SynValue> {
+        self.set_borrowed(k, v, || Key::from(k))
+    }
+
+    /// Construye la clave propia sólo al insertar. Key y str tienen el
+    /// mismo hash por el contrato de Borrow<str>, también para texto compartido.
+    #[inline]
+    fn set_borrowed(&mut self, k: &str, v: SynValue, make_key: impl FnOnce() -> Key) -> Option<SynValue> {
+        use indexmap::map::raw_entry_v1::{RawEntryApiV1, RawEntryMut};
+
         if let Some(d) = self.dict_mut() {
-            if let Some(slot) = d.get_mut(k) {
-                return Some(std::mem::replace(slot, v));
+            let hash = d.hasher().hash_one(k);
+            match d.raw_entry_mut_v1().from_key_hashed_nocheck(hash, k) {
+                RawEntryMut::Occupied(mut entry) => return Some(entry.insert(v)),
+                RawEntryMut::Vacant(entry) => {
+                    let key = make_key();
+                    debug_assert_eq!(key.as_str(), k);
+                    entry.insert_hashed_nocheck(hash, key, v);
+                    return None;
+                }
             }
-            d.insert(Key::from(k), v);
-            return None;
         }
         if let Some(i) = self.get_index_of(k) {
             let slot = self.get_index_mut(i).expect("posición").1;
             return Some(std::mem::replace(slot, v));
         }
-        self.push_new(Key::from(k), v);
+        self.push_new(make_key(), v);
         None
     }
+
     /// `set m[k] to v`: como [`MapObj::set`]; si la clave es un texto nuevo, la comparte.
     #[inline]
     pub fn set_value_key(&mut self, k: &SynValue, v: SynValue) -> Option<SynValue> {
         match k {
-            SynValue::Text(s) => {
-                if let Some(d) = self.dict_mut() {
-                    if let Some(slot) = d.get_mut(&**s) {
-                        return Some(std::mem::replace(slot, v));
-                    }
-                    d.insert(Key(s.clone()), v);
-                    return None;
-                }
-                if let Some(i) = self.get_index_of(s) {
-                    let slot = self.get_index_mut(i).expect("posición").1;
-                    return Some(std::mem::replace(slot, v));
-                }
-                self.push_new(Key(s.clone()), v);
-                None
-            }
+            SynValue::Text(s) => self.set_borrowed(s, v, || Key(s.clone())),
             SynValue::Number(crate::number::Number::Int(i)) => {
                 self.set_int(*i, v)
             }
@@ -1156,7 +1157,7 @@ impl MapObj {
                 return self.vals.get(ic.slot.get() as usize);
             }
         }
-        self.get_cached_slow(key, ic).map(|(_, value)| value)
+        self.get_cached_slow(key, ic)
     }
 
     /// Como [`MapObj::get_cached`] para un sitio cuya clave puede cambiar (`m[k]`): con la forma que
@@ -1171,7 +1172,7 @@ impl MapObj {
                 }
             }
         }
-        self.get_cached_slow(key, ic).map(|(_, value)| value)
+        self.get_cached_slow(key, ic)
     }
 
     /// El lugar de `key` para escribirlo (`set m.k`, el camino de un `set`, F4.6a), con la caché
@@ -1204,12 +1205,18 @@ impl MapObj {
     /// la copia conserva el orden. No volver a buscar la clave por hash.
     #[inline(never)]
     fn get_cached_mut_slow(&mut self, key: &str, ic: &MapIc) -> Option<&mut SynValue> {
-        let (i, _) = self.get_cached_slow(key, ic)?;
+        let (i, _) = self.locate_cached(key, ic)?;
         self.get_index_mut(i).map(|(_, value)| value)
     }
 
     #[inline(never)]
-    fn get_cached_slow(&self, key: &str, ic: &MapIc) -> Option<(usize, &SynValue)> {
+    fn get_cached_slow(&self, key: &str, ic: &MapIc) -> Option<&SynValue> {
+        self.locate_cached(key, ic).map(|(_, value)| value)
+    }
+
+    // La lectura sólo devuelve la referencia al JIT. La escritura usa la posición.
+    #[inline(always)]
+    fn locate_cached(&self, key: &str, ic: &MapIc) -> Option<(usize, &SynValue)> {
         let l = self.layout.as_ref()?;
         match &**l {
             Node::Shape(s) => {

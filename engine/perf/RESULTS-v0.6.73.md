@@ -3,6 +3,41 @@
 Comparación local contra 0.6.72 en Windows x86-64 GNU, opt-level 1,
 sin LTO ni compilación incremental. Pendiente de validar con PGO.
 
+## Cuarta iteración · Inserción con una búsqueda
+
+Experimento aislado en Windows con rustc -O, IndexMap, KeyHasher y SynValue.
+Se compararon claves Key de 16 bytes con i64 de 8 bytes. El valor ocupó 24 bytes.
+Medianas de 11 series de lecturas seguidas de reemplazo. La prueba de enumeración
+materializa un vector de Key y la de JSON serializa sólo las claves.
+
+| Claves | Lectura y reemplazo, texto / entero | Enumerar, texto / entero | JSON, texto / entero |
+| ---: | ---: | ---: | ---: |
+| 512 | 66 / 41 ns | 0.95 / 10.12 µs | 4.37 / 14.20 µs |
+| 32 768 | 93 / 63 ns | 105 / 690 µs | 487 / 1 248 µs |
+
+Reconstruir la tabla textual copiando los valores y agregando "01" costó 40 µs
+y 2.91 ms respectivamente, incluida la liberación. Esta estrategia de conversión
+es cara para BPE, que recorre items en cada ronda. Se mantiene una sola tabla.
+
+El cambio en SynMap comparte la inserción de cadenas prestadas y textos de Synsema.
+Al faltar una clave, conserva el hash y la entrada vacante obtenida en la consulta.
+El hash corresponde al texto exacto que se guarda por el contrato Borrow<str>.
+
+Contra b9151fc, 13 pares con [map_lifecycle.syn](fixtures/map_lifecycle.syn),
+32 768 entradas. Medianas en ms antes del ajuste del retorno de propiedades fijas.
+
+| Fase | JIT base | JIT candidata | VM base | VM candidata |
+| --- | ---: | ---: | ---: | ---: |
+| Inserción | 9.447 | 8.662 | 10.563 | 9.034 |
+| items | 7.424 | 7.267 | 7.495 | 7.257 |
+| JSON | 6.511 | 6.804 | 6.454 | 6.715 |
+| Actualización mixta | 18.516 | 18.610 | 18.334 | 18.538 |
+
+Coincidieron el tamaño final y el hash de las 52 ejecuciones. Dos series de 21
+pares con integer_maps.syn dieron un coste adicional de 1.2–2.8 % para el conteo
+JIT con 512 claves recurrentes. BPE en cinco corridas pasó de 4.116 a 4.095 s
+con JIT y de 4.147 a 4.110 s en VM. Son diferencias pequeñas.
+
 ## Tercera iteración · Índices enteros hasta el mapa
 
 La VM reconocía índices de texto en sus instrucciones de acceso a mapas.

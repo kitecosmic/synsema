@@ -1,0 +1,20 @@
+intent: "Measure integer key insertion, enumeration, serialization and mixed updates"
+
+task bench(n)
+    let counts be {}
+    let start be now()
+    each i in range(0, n)
+        set counts[i] to i
+    let inserted be now()
+    let entries be items(counts)
+    let listed be now()
+    let encoded be json_encode(counts)
+    let serialized be now()
+    set counts["01"] to -1
+    set counts["-0"] to -2
+    each i in range(0, n)
+        set counts[text(i)] to get(counts, i, 0) + 1
+    let mixed be now()
+    give {"insert": inserted - start, "items": listed - inserted, "json": serialized - listed, "mixed": mixed - serialized, "size": length(counts), "hash": text(sha256(json_encode([entries, encoded, counts])))}
+
+print(json_encode(bench(32768)))
