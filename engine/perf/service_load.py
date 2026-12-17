@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 import math
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -70,7 +71,7 @@ def phase(process, origin, port, clients, duration):
                 **{f"p{p}_ms": samples[math.ceil(p * len(samples) / 100) - 1] for p in (50, 95, 99)})
 
 
-def run(binary, duration, idle, labels):
+def run(binary, duration, idle, labels, workers=None, bursts=1):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -80,7 +81,10 @@ def run(binary, duration, idle, labels):
         target.write_text(source.read_text(encoding="utf-8").replace("18770", str(port)), encoding="utf-8")
         command = [binary, "serve", "--bind", "127.0.0.1", *(["--labels"] if labels else []), target.name]
         origin = time.monotonic()
-        child = subprocess.Popen(command, cwd=tmp, stdout=log, stderr=log)
+        env = os.environ.copy()
+        if workers is not None:
+            env["SYNSEMA_SERVE_WORKERS"] = str(workers)
+        child = subprocess.Popen(command, cwd=tmp, stdout=log, stderr=log, env=env)
         try:
             process = psutil.Process(child.pid)
             for _ in range(100):
@@ -101,12 +105,16 @@ def run(binary, duration, idle, labels):
             finally:
                 conn.close()
             ready = memory(process, origin)
-            phases = [phase(process, origin, port, count, duration) for count in (1, 4, 8)]
-            rest = [memory(process, origin)]
-            for _ in range(idle):
-                time.sleep(1)
-                rest.append(memory(process, origin))
-            return dict(labels=labels, ready=ready, phases=phases, idle=rest)
+            phases, rests = [], []
+            for _ in range(bursts):
+                phases.extend(phase(process, origin, port, count, duration) for count in (1, 4, 8))
+                rest = [memory(process, origin)]
+                for _ in range(idle):
+                    time.sleep(1)
+                    rest.append(memory(process, origin))
+                rests.append(rest)
+            return dict(labels=labels, ready=ready, phases=phases, idle=rests[-1],
+                        workers=env.get("SYNSEMA_SERVE_WORKERS"), between=rests[:-1])
         finally:
             if child.poll() is None:
                 child.terminate()
@@ -122,12 +130,16 @@ if __name__ == "__main__":
     ap.add_argument("--bin", type=Path, required=True)
     ap.add_argument("--seconds", type=int, default=30)
     ap.add_argument("--idle", type=int, default=15)
+    ap.add_argument("--workers", type=int)
+    ap.add_argument("--bursts", type=int, default=1)
     ap.add_argument("--labels", action="store_true")
     ap.add_argument("--output", type=Path, required=True)
     args = ap.parse_args()
     if args.seconds < 1 or args.idle < 0:
         ap.error("invalid duration")
-    result = run(args.bin.resolve(), args.seconds, args.idle, args.labels)
+    if args.bursts < 1 or (args.workers is not None and args.workers < 1):
+        ap.error("workers and bursts must be positive")
+    result = run(args.bin.resolve(), args.seconds, args.idle, args.labels, args.workers, args.bursts)
     args.output.write_text(json.dumps(result, indent=2), encoding="utf-8")
     for row in result["phases"]:
         print(f"{row['clients']} clients {row['requests']} requests {row['errors']} errors p99={row['p99_ms']:.2f} ms")
