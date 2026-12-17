@@ -1,5 +1,28 @@
 # v0.6.78 · Vida útil de buffers
 
+## Cierre en desarrollo · f0422a6
+
+[CI 50162337882](https://github.com/kitecosmic/synsema/actions/runs/50162337882)
+terminó con 11 trabajos correctos y un fallo en la auditoría de dependencias.
+Pasaron las pruebas generales, macOS, Windows, WASM y el guard. La auditoría
+y la revisión de MySQL quedan para el cierre conjunto.
+
+Se recalcularon las diferencias de las 123 filas contra ambas referencias.
+Frente al ancla, 113 reducciones mayores del 0,3 % y ningún aumento por
+encima de ese margen. Máximo aumento 0,135555 % en s_text_join|ref.
+previous.version fue 0.6.77 y previous.environment_changes fue una lista
+vacía. Coincidieron los 123 valores de previous.delta_pct. Ningún cambio
+superó ±0,3 % frente a .77. Máximo aumento 0,056722 % en j_while_and|ref.
+El guard no mide la política específica de Windows. Los controles de
+Windows están documentados más abajo.
+
+Después de validar CI se ejecutó desde la raíz
+`python engine/perf/guard.py --record-version 0.6.78 50162337882 ruta/perf.json`.
+El [registro](history/0.6.78.json) reproduce exactamente los 123 totales
+del artefacto. Se conservaron los presupuestos, el ancla y las excepciones.
+El cierre solo agrega documentación, historial y normalización de finales
+de línea. Sigue .79, paralelismo adaptativo.
+
 ## Punto de partida
 
 Rama desde ab9c12a. La [release de prueba](https://github.com/kitecosmic/synsema/actions/runs/50120859656)
