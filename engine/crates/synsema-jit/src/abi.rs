@@ -52,7 +52,7 @@ pub(crate) struct Ctx {
     /// F4.7b: lo que deja una lectura además de la etiqueta que devuelve: sus bits y su puntero.
     out_bits: i64,
     out_ptr: u64,
-    sink: *mut Vec<Raw>,
+    sink: *mut ExitFrames,
     /// F4.7b: los sitios de la unidad (sus cachés).
     sites: *const SiteIc,
     nsites: usize,
@@ -62,6 +62,9 @@ pub(crate) struct Ctx {
     host: Option<*mut (dyn NativeHost + 'static)>,
     exec_sites: *const ExecSite,
     nexec: usize,
+    // Cada entrada tiene su propio contexto, incluso al reentrar desde el host.
+    // Se conserva la capacidad entre llamadas, nunca los valores de la anterior.
+    host_values: Vec<Option<SynValue>>,
 }
 
 pub(crate) const OFF_STEPS: i32 = offset_of!(Ctx, steps) as i32;
@@ -80,13 +83,17 @@ pub(crate) struct Raw {
     ptrs: Vec<i64>,
 }
 
+// Un bucle suele devolver un solo frame. Las llamadas anidadas conservan
+// la misma pila de salidas, con crecimiento dinámico a partir del segundo.
+type ExitFrames = smallvec::SmallVec<[Raw; 1]>;
+
 /// La llama el código generado al salir a la VM: `vals` apunta a `n` palabras que guardó en su pila
 /// (las de los valores del punto `point` de la función `func`, en orden: ver `lower::words`) y
 /// `ptrs` a sus `np` punteros (`lower::ptr_words`).
 pub(crate) extern "C" fn synsema_jit_deopt(ctx: *mut Ctx, func: i64, point: i64, vals: *const i64, n: i64, ptrs: *const i64, np: i64) {
     // SAFETY: `ctx` es el `Ctx` que `Compiled::call` armó en su pila y pasó a la entrada; el código
     // generado lo pasa sin cambios a sus llamados y a esta función, y la llamada nativa termina antes
-    // de que `call` vuelva. `sink` apunta al `Vec` local de `call`, vivo y sin otros préstamos
+    // de que `call` vuelva. `sink` apunta al búfer local de `call`, vivo y sin otros préstamos
     // mientras corre el código nativo. `vals` apunta a una ranura de pila del que llama de
     // `8 * max(n, 1)` bytes con `n` palabras escritas, y `ptrs` (si `np > 0`) a otra de `8 * np`
     // bytes con `np` punteros (lo emite `lower::build` con los mismos números).
@@ -409,7 +416,9 @@ pub(crate) extern "C" fn synsema_jit_exec(ctx: *mut Ctx, site: i64, tags: *mut i
         let sites = unsafe { std::slice::from_raw_parts(c.exec_sites, c.nexec) };
         let Some(site) = usize::try_from(site).ok().and_then(|k| sites.get(k)) else { return 2 };
         let (na, ng) = (site.nargs as usize, site.globals as usize);
-        let mut vals: Vec<Option<SynValue>> = Vec::with_capacity(na + ng);
+        let vals = &mut c.host_values;
+        vals.clear();
+        vals.reserve(na + ng);
         for k in 0..na + ng {
             let (t, x, p) = unsafe { (*tags.add(k), *bits.add(k), (*ptrs.add(k)) as usize as *const SynValue) };
             let keep = t == TAG_KEEP || t == TAG_HOLE || (k >= na && t >= TAG_LIST && p.is_null());
@@ -417,7 +426,7 @@ pub(crate) extern "C" fn synsema_jit_exec(ctx: *mut Ctx, site: i64, tags: *mut i
         }
         let host = unsafe { &mut *host };
         let out = host.exec(site.pc, &vals[..na], &vals[na..], &mut c.steps);
-        drop(vals);
+        vals.clear();
         if out == HostOut::Fail {
             return 2;
         }
@@ -516,7 +525,7 @@ fn nval(k: Kind, w: &[i64], p: Option<i64>) -> NVal {
 impl NativeCode for Compiled {
     fn call(&self, cx: &mut NativeCx<'_>, args: &[i64]) -> NOutcome {
         assert_eq!(args.len(), self.nparams, "aridad de la entrada nativa");
-        let mut sink: Vec<Raw> = Vec::new();
+        let mut sink = ExitFrames::new();
         let mut panic: Option<Box<dyn Any + Send>> = None;
         let mut ctx = Ctx {
             steps: *cx.steps,
@@ -537,6 +546,7 @@ impl NativeCode for Compiled {
             host: cx.host.as_deref_mut().map(|h| unsafe { std::mem::transmute::<*mut (dyn NativeHost + '_), *mut (dyn NativeHost + 'static)>(h) }),
             exec_sites: self.exec_sites.as_ptr(),
             nexec: self.exec_sites.len(),
+            host_values: Vec::new(),
         };
         // SAFETY: `entry` es la dirección de una función que compiló este crate con la firma
         // `(i64, i64) -> i64` en la convención por defecto de la plataforma (la de `extern "C"`),
@@ -577,7 +587,7 @@ impl NativeCode for Compiled {
         if !self.inputs.is_empty() || !self.homes.is_empty() {
             return None;
         }
-        let mut sink: Box<Vec<Raw>> = Box::default();
+        let mut sink: Box<ExitFrames> = Box::default();
         let mut panic: Box<Option<Box<dyn Any + Send>>> = Box::default();
         let ctx = Ctx {
             steps: 0,
@@ -594,6 +604,7 @@ impl NativeCode for Compiled {
             host: None,
             exec_sites: self.exec_sites.as_ptr(),
             nexec: self.exec_sites.len(),
+            host_values: Vec::new(),
         };
         Some(Box::new(Session { code: self, ctx, sink, panic, _cancel: cancel }))
     }
@@ -604,7 +615,7 @@ impl NativeCode for Compiled {
 struct Session<'a> {
     code: &'a Compiled,
     ctx: Ctx,
-    sink: Box<Vec<Raw>>,
+    sink: Box<ExitFrames>,
     panic: Box<Option<Box<dyn Any + Send>>>,
     /// El flag de cancelación al que apunta `ctx` (prestado mientras vive la sesión).
     _cancel: &'a AtomicBool,
@@ -638,7 +649,7 @@ impl NativeSession for Session<'_> {
 
 impl Compiled {
     /// Las salidas que dejó el código, como frames de la VM (del de más afuera al de más adentro).
-    fn frames(&self, sink: Vec<Raw>) -> Vec<NFrame> {
+    fn frames(&self, sink: ExitFrames) -> Vec<NFrame> {
         sink
             .into_iter()
             .rev()

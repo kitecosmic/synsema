@@ -16,8 +16,20 @@ static REQUESTS: AtomicU64 = AtomicU64::new(0);
 static BYTES: AtomicU64 = AtomicU64::new(0);
 static REALLOCS: AtomicU64 = AtomicU64::new(0);
 
-fn record(ptr: *mut u8, size: usize) -> *mut u8 {
+// Requested payload only. A successful realloc replaces its old layout;
+// the allocator's internal scratch space and committed pages are not visible here.
+static LIVE: AtomicU64 = AtomicU64::new(0);
+static PEAK: AtomicU64 = AtomicU64::new(0);
+
+fn record(ptr: *mut u8, size: usize, old: usize) -> *mut u8 {
     if !ptr.is_null() {
+        if size > old {
+            let delta = (size - old) as u64;
+            let live = LIVE.fetch_add(delta, Relaxed).wrapping_add(delta);
+            PEAK.fetch_max(live, Relaxed);
+        } else {
+            LIVE.fetch_sub((old - size) as u64, Relaxed);
+        }
         REQUESTS.fetch_add(1, Relaxed);
         BYTES.fetch_add(size as u64, Relaxed);
     }
@@ -28,14 +40,15 @@ fn record(ptr: *mut u8, size: usize) -> *mut u8 {
 // the same allocator. The counters never allocate or access the returned memory.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record(unsafe { Platform.alloc(layout) }, layout.size())
+        record(unsafe { Platform.alloc(layout) }, layout.size(), 0)
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record(unsafe { Platform.alloc_zeroed(layout) }, layout.size())
+        record(unsafe { Platform.alloc_zeroed(layout) }, layout.size(), 0)
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size() as u64, Relaxed);
         unsafe { Platform.dealloc(ptr, layout) }
     }
 
@@ -44,7 +57,7 @@ unsafe impl GlobalAlloc for Counting {
         if !result.is_null() {
             REALLOCS.fetch_add(1, Relaxed);
         }
-        record(result, size)
+        record(result, size, layout.size())
     }
 }
 
@@ -56,7 +69,10 @@ impl Drop for Report {
         let requests = REQUESTS.load(Relaxed);
         let bytes = BYTES.load(Relaxed);
         let reallocs = REALLOCS.load(Relaxed);
+        let live = LIVE.load(Relaxed);
+        let peak = PEAK.load(Relaxed);
         let report = serde_json::json!({
+            "live_bytes": live, "peak_live_bytes": peak,
             "requests": requests, "requested_bytes": bytes, "reallocs": reallocs,
             "regions": synsema_core::native_tier::diagnostics::regions(),
             "copies": synsema_core::native_tier::diagnostics::copies(),

@@ -10,6 +10,7 @@ publish = false
 perf-diagnostics = ["synsema-core/perf-diagnostics"]
 
 [dependencies]
+smallvec.workspace = true
 synsema-core = { workspace = true, features = ["native-tier"] }
 cranelift-codegen = { version = "=0.136.1", default-features = false, features = ["std", "unwind", "x86", "arm64"] }
 cranelift-frontend = "=0.136.1"

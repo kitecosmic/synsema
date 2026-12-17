@@ -107,6 +107,37 @@ con el asignador de diagnóstico antes de tocar la política de memoria.
 La sonda opcional MIMALLOC_SHOW_STATS=1 terminó con 0xC0000005 en ambos
 binarios locales. Las ejecuciones sin esa opción finalizaron con código cero.
 
+### Solicitudes al asignador y memoria viva
+
+La CLI con perf-diagnostics registra live_bytes al emitir el informe y
+peak_live_bytes desde el inicio. Miden tamaños solicitados al asignador global
+de Rust. Una reasignación exitosa reemplaza el tamaño anterior. Quedan fuera
+las reservas internas del asignador y las asignaciones directas del sistema.
+
+En BPE (100000 caracteres, 512 tokens), el contexto de cada entrada nativa
+reutiliza la capacidad para los argumentos de llamadas externas y los libera
+al volver. La primera salida nativa usa espacio en el propio búfer y éste
+crece si hay frames anidados. El orden de las fusiones coincidió.
+
+| Métrica instrumentada | a151e28 con contadores | Con reutilización |
+|---|---:|---:|
+| Solicitudes, incluidas reasignaciones | 7607237 | 6108321 |
+| MiB solicitados acumulados | 1203,467 | 1076,125 |
+| MiB vivos máximos | 4,071 | 4,071 |
+| MiB vivos al informar | 0,459 | 0,459 |
+
+En el mismo binario instrumentado sin JIT, el máximo vivo fue 3,004 MiB.
+La diferencia no permite imputar los 4 MiB privados íntegros a objetos vivos.
+Revisar la memoria temporal del compilador y la retención del asignador por
+fase. Evitar inferir una fuga o una reducción del pico a partir del tráfico.
+Pasaron las 22 pruebas nativas y las 10 de test_libraries.py.
+
+Control sin instrumentar (GNU local, tres pares alternados, medianas). Frente
+a .74, el candidato completo pasó de 4,140 a 3,908 s en entrenamiento, de
+2,505 a 2,335 s en conteo y de 1,395 a 1,388 s en fusión. Las seis secuencias
+de fusiones coincidieron. El pico privado pasó de 48,24 a 52,26 MiB.
+El control incluye todos los cambios de .75. Falta el guard de la reutilización.
+
 ## Registro de la primera entrega y referencias para continuar
 
 Rama `feat/v0675-hot-regions`, motor `c3f88b3`, base .74 `dbcbdc3`

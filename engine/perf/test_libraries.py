@@ -98,6 +98,9 @@ class DiagnosticBinaryTests(unittest.TestCase):
                 lib.validate("bpe", result, expected)
                 diag = metrics["diagnostics"]
                 self.assertGreater(diag["requested_bytes"], 0)
+                self.assertGreater(diag["peak_live_bytes"], 0)
+                self.assertLessEqual(diag["live_bytes"], diag["peak_live_bytes"])
+                self.assertLessEqual(diag["peak_live_bytes"], diag["requested_bytes"])
                 self.assertGreaterEqual(diag["requests"], diag["reallocs"])
                 jit = diag["jit"]
                 attempts = jit["task_attempts"] + jit["loop_attempts"]
