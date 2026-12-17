@@ -1,5 +1,34 @@
 # v0.6.75 · Regiones calientes del JIT
 
+## Cierre de desarrollo · 2c0a038
+
+El [perf guard final](https://github.com/kitecosmic/synsema/actions/runs/50045722477)
+pasó las 123 mediciones sin excepciones. En local pasaron las 22 pruebas
+nativas, incluidas las de alias, reentrada, errores y rangos agotados.
+
+Windows GNU, optimización 1 sin LTO ni diagnósticos. Medianas por fase de
+tres pares alternados frente a .74. Las seis secuencias de fusiones coincidieron.
+
+| BPE, 100000 caracteres y 512 tokens | .74 | .75 |
+|---|---:|---:|
+| Entrenamiento (s) | 4,1193 | 3,8918 |
+| Conteo (s) | 2,4970 | 2,2971 |
+| Selección (s) | 0,2120 | 0,1763 |
+| Fusión (s) | 1,3877 | 1,3944 |
+| Pico privado muestreado (MiB) | 48,24 | 52,23 |
+
+En el caso de append con una tarea, la mediana de 4000 elementos pasó de
+216,53 a 3,69 ms y la de 8000 de 910,83 a 5,10 ms. Son resultados locales
+de esta carga específica. La comparación PGO posterior en este documento
+corresponde a un candidato anterior.
+
+En una prueba intermedia con cinco entrenamientos por proceso, las diez
+secuencias de fusiones coincidieron. Los máximos privados aproximados de .75
+por vuelta fueron 43,01, 53,35, 46,46, 42,52 y 43,71 MiB, estimados por
+muestreo cada 20 ms. El pico no creció de forma sostenida en esta prueba.
+Se conserva como costo a revisar. Los resultados siguientes son el historial
+de experimentos que condujeron al cierre.
+
 ## Propiedad de los temporales
 
 Una llamada a la VM al evaluar el segundo argumento de `append` puede materializar
@@ -136,13 +165,13 @@ Control sin instrumentar (GNU local, tres pares alternados, medianas). Frente
 a .74, el candidato completo pasó de 4,140 a 3,908 s en entrenamiento, de
 2,505 a 2,335 s en conteo y de 1,395 a 1,388 s en fusión. Las seis secuencias
 de fusiones coincidieron. El pico privado pasó de 48,24 a 52,26 MiB.
-El control incluye todos los cambios de .75. Falta el guard de la reutilización.
+El control incluye todos los cambios de .75. El control final del guard figura arriba.
 
 ## Comparación entre versiones de desarrollo
 
-Los artefactos de CI de .69 a .74 están resumidos en history/ con el run,
-commit, entorno y total de instrucciones por fila. Para .75 se usó a151e28
-antes de la separación de las rutas de append. Cada transición comprende
+Los artefactos de CI de .69 a .75 están resumidos en history/ con el run,
+commit, entorno y total de instrucciones por fila. La última medición es el
+[guard de 2c0a038](https://github.com/kitecosmic/synsema/actions/runs/50045722477). Cada transición comprende
 123 mediciones con la misma imagen, Rust y Valgrind. Este corpus no cubre
 todas las operaciones de las bibliotecas.
 
@@ -153,20 +182,39 @@ todas las operaciones de las bibliotecas.
 | .71 a .72 | 0 | 0 |
 | .72 a .73 | 13 | 0 |
 | .73 a .74 | 52 | 3 |
-| .74 a .75 (a151e28) | 2 | 1 |
+| .74 a .75 | 4 | 0 |
 
-Se revisaron también las pérdidas acumuladas frente al mejor total anterior.
-Aparecieron las mismas cuatro filas. Las tres de .74 (j_map_get +1,407 %,
-j_map_key_int +0,804 %, s_words +0,340 %, todas con JIT) ya se documentaron
-en RESULTS-v0.6.74.md. El perfil atribuye parte del aumento a synsema_jit_get.
-Se conserva el diseño de listas compactas por sus resultados de memoria,
-sin atribuirle causalidad exclusiva ni aprobar excepciones al ancla.
+Las 123 filas finales respetan el presupuesto fijo sin excepciones. Frente
+a .74, 119 quedaron dentro de ±0,3 %. El mayor aumento fue a_name64 con JIT
+(+0,126 %). Las cuatro reducciones que superan el umbral son JIT.
 
-j_fusionar_many con JIT pasó de 205308012 a 207319116 instrucciones.
-El perfil registró 797602 instrucciones adicionales en synsema_jit_append
-y 1196274 en código sin símbolo. Antes se pasaba la ubicación de un temporal
-incluso al trabajar sobre valores prestados. La decisión ahora se toma
-al generar código y sólo se pasa ese argumento si el host posee el temporal.
+| Programa | Cambio de instrucciones desde .74 |
+|---|---:|
+| s_spectral | −42,595 % |
+| s_nbody_chico | −30,926 % |
+| j_fusionar_many | −0,612 % |
+| j_task_enter | −0,320 % |
+
+También se comprobó el mejor registro anterior de cada fila. Sólo tres están
+más de 0,3 % por encima de ese mínimo. Las tres ya se revisaron en .74.
+El perfil atribuye parte del aumento a synsema_jit_get. Se conserva el
+diseño de listas compactas por sus resultados de memoria. No se ha aislado
+una relación causal exclusiva con la representación de listas.
+
+| JIT | .74 frente a .73 | .75 frente a .73 | .75 frente a .69 |
+|---|---:|---:|---:|
+| j_map_get | +1,407 % | +1,309 % | −10,270 % |
+| j_map_key_int | +0,804 % | +0,724 % | −27,905 % |
+| s_words | +0,340 % | +0,331 % | −5,885 % |
+
+j_fusionar_many subió de 205308012 a 207319116 instrucciones en a151e28.
+El código prestado pagaba el costo de pasar la ubicación de un temporal.
+El [primer intento](https://github.com/kitecosmic/synsema/actions/runs/50042403249)
+separó las rutas pero generó una llamada adicional. El [segundo](https://github.com/kitecosmic/synsema/actions/runs/50044174686)
+declaró el adaptador de temporales sólo en las unidades que lo necesitan.
+Quedaba una llamada por inserción a append_push. Integrar la función en
+los adaptadores recuperó el costo. La decisión de consumir el temporal
+sigue sujeta a la procedencia del registro y a comprobar la identidad de la lista.
 
 El CI sigue bloqueando por el ancla fija. El resumen adicional muestra
 aumentos sobre el mismo porcentaje frente al último registro y señala cambios
