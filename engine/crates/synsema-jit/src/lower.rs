@@ -119,6 +119,8 @@ pub(crate) struct Writes {
 pub(crate) struct Reads {
     /// `(ctx, obj, idx_tag, idx_bits, idx_ptr, site) -> tag`: `x[i]`.
     pub index: ir::FuncRef,
+    /// `(ctx, obj, idx_bits, site) -> tag` para un índice entero probado.
+    pub index_int: ir::FuncRef,
     /// `(ctx, obj, site) -> tag`: `m.k`.
     pub prop: ir::FuncRef,
     /// `(ctx, obj) -> cuerpo`: la lista de un `each` (0 si no es una lista; el largo en `out_bits`).
@@ -163,7 +165,7 @@ impl Helpers {
         let r = self.reads?;
         if f == r.index {
             Some((&[1, 4], false))
-        } else if f == r.prop || f == r.truthy || f == r.length {
+        } else if f == r.index_int || f == r.prop || f == r.truthy || f == r.length {
             Some((&[1], false))
         } else if f == r.list_body {
             Some((&[1], true))
@@ -2494,12 +2496,20 @@ pub(crate) fn build(
                 // texto) en `abi`; lo que no hace (fuera de rango, otra cosa) sale antes.
                 let ex = exit_before!(pc);
                 let q = vs.ptr(&mut b, &st, obj);
-                let (it, ib, ip) = match idx {
-                    Some(o) => (vs.tag(&mut b, &st, o), vs.bits(&mut b, o), vs.ptr(&mut b, &st, o)),
-                    None => (b.ins().iconst(I64, TAG_NOTHING), b.ins().iconst(I64, 0), b.ins().iconst(I64, 0)),
-                };
                 let sv = b.ins().iconst(I64, i64::from(site));
-                let call = b.ins().call(h.reads?.index, &[ctx, q, it, ib, ip, sv]);
+                let call = match idx {
+                    Some(o) if f.opnd_kind(&st, o) == Kind::Int => {
+                        let ib = vs.bits(&mut b, o);
+                        b.ins().call(h.reads?.index_int, &[ctx, q, ib, sv])
+                    }
+                    _ => {
+                        let (it, ib, ip) = match idx {
+                            Some(o) => (vs.tag(&mut b, &st, o), vs.bits(&mut b, o), vs.ptr(&mut b, &st, o)),
+                            None => (b.ins().iconst(I64, TAG_NOTHING), b.ins().iconst(I64, 0), b.ins().iconst(I64, 0)),
+                        };
+                        b.ins().call(h.reads?.index, &[ctx, q, it, ib, ip, sv])
+                    }
+                };
                 let tag = b.inst_results(call)[0];
                 let miss = b.ins().icmp_imm_s(IntCC::Equal, tag, TAG_MISS);
                 exit_if(&mut b, miss, ex);

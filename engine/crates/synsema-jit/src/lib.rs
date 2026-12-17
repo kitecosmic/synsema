@@ -31,9 +31,9 @@ const MAX_CODE_BYTES: usize = 64 << 20;
 struct Jit {
     module: JITModule,
     deopt: FuncId,
-    /// F4.7b: las lecturas de valores con caja (`index`, `prop`, `list_body`, `list_elem`, `truthy`,
-    /// y `length` de F4.7c).
-    reads: [FuncId; 8],
+    /// Lecturas en el orden de registro de los helpers, incluida la variante
+    /// de `index` para un índice entero probado.
+    reads: [FuncId; 9],
     /// F4.8d: las escrituras (`home`, `home_local`, `path_root`, `path_step`, `path_set`, `append`, `append_owned`).
     writes: [FuncId; 6],
     append_owned: Option<FuncId>,
@@ -66,6 +66,7 @@ fn new_jit() -> Option<Jit> {
     let mut jb = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
     jb.symbol("synsema_jit_deopt", abi::synsema_jit_deopt as *const u8);
     jb.symbol("synsema_jit_index", abi::synsema_jit_index as *const u8);
+    jb.symbol("synsema_jit_index_int", abi::synsema_jit_index_int as *const u8);
     jb.symbol("synsema_jit_prop", abi::synsema_jit_prop as *const u8);
     jb.symbol("synsema_jit_list_body", abi::synsema_jit_list_body as *const u8);
     jb.symbol("synsema_jit_list_elem", abi::synsema_jit_list_elem as *const u8);
@@ -96,6 +97,7 @@ fn new_jit() -> Option<Jit> {
     };
     let (s_deopt, s_index, s_prop, s_1, s_2) = (sig_of(7, false), sig_of(6, true), sig_of(3, true), sig_of(2, true), sig_of(3, true));
     let (s_w2, s_w3, s_w6, s_w9, s_w5) = (sig_of(2, true), sig_of(3, true), sig_of(6, true), sig_of(9, true), sig_of(5, true));
+    let s_index_int = sig_of(4, true);
     let deopt = module.declare_function("synsema_jit_deopt", Linkage::Import, &s_deopt).ok()?;
     let reads = [
         module.declare_function("synsema_jit_index", Linkage::Import, &s_index).ok()?,
@@ -106,6 +108,7 @@ fn new_jit() -> Option<Jit> {
         module.declare_function("synsema_jit_length", Linkage::Import, &s_1).ok()?,
         module.declare_function("synsema_jit_get", Linkage::Import, &s_w5).ok()?,
         module.declare_function("synsema_jit_const", Linkage::Import, &s_1).ok()?,
+        module.declare_function("synsema_jit_index_int", Linkage::Import, &s_index_int).ok()?,
     ];
     let writes = [
         module.declare_function("synsema_jit_home", Linkage::Import, &s_w3).ok()?,
@@ -164,7 +167,7 @@ fn compile_in(jit: &mut Jit, unit: &NUnit) -> Option<abi::Compiled> {
         let callees: Vec<_> = ids.iter().map(|id| m.declare_func_in_func(*id, &mut ctx.func)).collect();
         let reads = lower::has_boxed(unit, i, &plans[i]).then(|| {
             let r = jit.reads.map(|id| m.declare_func_in_func(id, &mut ctx.func));
-            lower::Reads { index: r[0], prop: r[1], list_body: r[2], list_elem: r[3], truthy: r[4], length: r[5], get: r[6], konst: r[7] }
+            lower::Reads { index: r[0], prop: r[1], list_body: r[2], list_elem: r[3], truthy: r[4], length: r[5], get: r[6], konst: r[7], index_int: r[8] }
         });
         // Una unidad sin llamadas al host no necesita el adaptador de temporales.
         let foreign = lower::has_foreign(unit, i);

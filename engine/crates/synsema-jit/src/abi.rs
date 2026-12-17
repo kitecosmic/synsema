@@ -150,6 +150,12 @@ pub(crate) extern "C" fn synsema_jit_index(ctx: *mut Ctx, obj: *const SynValue, 
     })
 }
 
+/// El tipo del índice ya se probó en la IR. Conservamos el sitio y la misma
+/// salida por MISS para cualquier colección que no admita la lectura.
+pub(crate) extern "C" fn synsema_jit_index_int(ctx: *mut Ctx, obj: *const SynValue, bits: i64, site: i64) -> i64 {
+    synsema_jit_index(ctx, obj, TAG_INT, bits, std::ptr::null(), site)
+}
+
 /// `m.k` (`GetProp`).
 pub(crate) extern "C" fn synsema_jit_prop(ctx: *mut Ctx, obj: *const SynValue, site: i64) -> i64 {
     read(ctx, |c| {

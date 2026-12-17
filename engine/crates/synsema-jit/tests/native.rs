@@ -49,6 +49,29 @@ fn power_of_two_modulo_exits_before_a_big_dividend() {
     assert!(after.osr > before.osr && after.deopts > before.deopts);
 }
 
+#[test]
+fn integer_index_keeps_negative_offsets_and_exits_on_map_lookup() {
+    synsema_jit::install();
+    let before = native_tier::stats();
+    let r = run_source(
+        concat!(
+            "let xs be [3, 7]\n",
+            "let original be xs\n",
+            "let total be 0\n",
+            "each i in range(0, 50000)\n",
+            "    when i == 45000\n",
+            "        set xs to {\"-1\": 13, \"-2\": 17}\n",
+            "    set total to total + xs[(i % 2) - 2]\n",
+            "print(total, original[-1])\n",
+        ),
+        "index_int.syn",
+    );
+    assert!(r.success, "{:?}", r.errors);
+    assert_eq!(r.output, vec!["300000 7"]);
+    let after = native_tier::stats();
+    assert!(after.osr > before.osr && after.deopts > before.deopts);
+}
+
 /// v0.6.63: las claves enteras de un mapa deben permanecer en el nivel nativo
 /// y conservar su representación textual.
 #[test]
