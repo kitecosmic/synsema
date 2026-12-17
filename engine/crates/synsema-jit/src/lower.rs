@@ -3105,6 +3105,24 @@ pub(crate) fn build(
                 let mx = ctx_fixed(&mut b, ctx, OFF_MAX_DEPTH);
                 let over = b.ins().icmp(IntCC::UnsignedGreaterThan, d1, mx);
                 exit_if(&mut b, over, ex);
+                // Una task sin argumentos que sólo devuelve un literal no necesita
+                // otro frame nativo. Si hay cancelación, la VM retoma la llamada
+                // antes de cobrar sus pasos o modificar la ventana del llamador.
+                if na == 0 {
+                    let callee = &unit.funcs[target as usize];
+                    if let [NIns::StepsCancel(w), NIns::Give { src: NOpnd::Const(value) }, ..] = callee.code.as_slice() {
+                        emit_cancel(&mut b, ctx, ex);
+                        emit_steps(&mut b, ctx, *w);
+                        vs.put_nothing(&mut b, freg as usize);
+                        for v in f.call_window(target as usize, args, na) {
+                            vs.put_nothing(&mut b, v);
+                        }
+                        if dst != DISCARD {
+                            vs.copy(&mut b, &st, NOpnd::Const(*value), dst as usize);
+                        }
+                        continue;
+                    }
+                }
                 // F4.8a: la profundidad de adentro como parámetro.
                 let mut argv = vec![ctx, d1];
                 for k in 0..na as usize {
