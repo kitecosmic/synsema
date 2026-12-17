@@ -172,6 +172,9 @@ print(total)
                 self.assertLessEqual(diag["live_bytes"], diag["peak_live_bytes"])
                 self.assertLessEqual(diag["peak_live_bytes"], diag["requested_bytes"])
                 self.assertGreaterEqual(diag["requests"], diag["reallocs"])
+                self.assertGreater(diag["deallocs"], 0)
+                self.assertEqual(diag["requested_bytes"] - diag["realloc_old_bytes"]
+                                 - diag["dealloc_bytes"], diag["live_bytes"])
                 jit = diag["jit"]
                 attempts = jit["task_attempts"] + jit["loop_attempts"]
                 self.assertEqual(attempts, jit["units"] + jit["rejected"])

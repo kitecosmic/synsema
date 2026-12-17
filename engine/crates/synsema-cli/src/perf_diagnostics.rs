@@ -15,6 +15,9 @@ struct Counting;
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
 static BYTES: AtomicU64 = AtomicU64::new(0);
 static REALLOCS: AtomicU64 = AtomicU64::new(0);
+static DEALLOCS: AtomicU64 = AtomicU64::new(0);
+static REALLOC_OLD_BYTES: AtomicU64 = AtomicU64::new(0);
+static DEALLOC_BYTES: AtomicU64 = AtomicU64::new(0);
 
 // Requested payload only. A successful realloc replaces its old layout;
 // the allocator's internal scratch space and committed pages are not visible here.
@@ -48,6 +51,8 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        DEALLOCS.fetch_add(1, Relaxed);
+        DEALLOC_BYTES.fetch_add(layout.size() as u64, Relaxed);
         LIVE.fetch_sub(layout.size() as u64, Relaxed);
         unsafe { Platform.dealloc(ptr, layout) }
     }
@@ -56,6 +61,7 @@ unsafe impl GlobalAlloc for Counting {
         let result = unsafe { Platform.realloc(ptr, layout, size) };
         if !result.is_null() {
             REALLOCS.fetch_add(1, Relaxed);
+            REALLOC_OLD_BYTES.fetch_add(layout.size() as u64, Relaxed);
         }
         record(result, size, layout.size())
     }
@@ -69,11 +75,15 @@ impl Drop for Report {
         let requests = REQUESTS.load(Relaxed);
         let bytes = BYTES.load(Relaxed);
         let reallocs = REALLOCS.load(Relaxed);
+        let deallocs = DEALLOCS.load(Relaxed);
+        let old_bytes = REALLOC_OLD_BYTES.load(Relaxed);
+        let freed = DEALLOC_BYTES.load(Relaxed);
         let live = LIVE.load(Relaxed);
         let peak = PEAK.load(Relaxed);
         let report = serde_json::json!({
             "live_bytes": live, "peak_live_bytes": peak,
             "requests": requests, "requested_bytes": bytes, "reallocs": reallocs,
+            "deallocs": deallocs, "realloc_old_bytes": old_bytes, "dealloc_bytes": freed,
             "regions": synsema_core::native_tier::diagnostics::regions(),
             "copies": synsema_core::native_tier::diagnostics::copies(),
             "sites": synsema_core::native_tier::diagnostics::sites(),
