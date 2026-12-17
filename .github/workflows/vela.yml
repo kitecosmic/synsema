@@ -1,0 +1,109 @@
+name: Vela compatibility (manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12; toolchain pinned below and in rust-toolchain.toml
+        with:
+          toolchain: "1.99.1"
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.22.2 --locked
+      - name: Audit the guest and WASI stub
+        run: |
+          cargo audit --file Cargo.lock
+          cargo audit --file packages/guests/vela/tools/wasi-stub/Cargo.lock
+
+  vela-guest:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12; toolchain pinned below and in rust-toolchain.toml
+        with:
+          toolchain: "1.99.1"
+          targets: wasm32-wasip1
+      # Node 20 o >= 24 para la sonda WASI: Node 22.x (V8 12.4) segfaultea de forma intermitente al
+      # correr este módulo (carrera del tier-up concurrente Liftoff->TurboFan; reproducido con 22.23.2
+      # en Linux, 1 corrida de 3; cualquier flag que apague el tiering dinámico lo evita). Es el host,
+      # no el guest: wasmtime-go v1.0.0 -el runtime del Executor- no se ve afectado y se prueba abajo.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      # Go 1.24: wasmtime-go v47 (the probe on Vela dev's runtime) needs >= 1.23; Vela dev itself is on 1.24.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.24"
+          cache-dependency-path: |
+            packages/guests/vela/tests/wasmtime-go/go.sum
+            packages/guests/vela/tests/wasmtime-go-v47/go.sum
+      - name: Cache cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            engine/target
+            packages/guests/vela/tools/wasi-stub/target
+          key: ${{ runner.os }}-cargo-vela-guest-${{ hashFiles('engine/Cargo.lock', 'Cargo.lock', 'packages/guests/vela/tools/wasi-stub/Cargo.lock') }}
+      - name: Build native synsema (to test the example app)
+        run: cargo build --locked --manifest-path engine/Cargo.toml -p synsema-cli
+      - name: Test the example apps and the client natively (ledger, novaw-compatible payment app, execution pool, client)
+        run: |
+          engine/target/debug/synsema test --labels packages/guests/vela/app.syn
+          engine/target/debug/synsema test --labels packages/guests/vela/examples/payment_app.syn
+          engine/target/debug/synsema test --labels packages/guests/vela/examples/trigger_app.syn
+          engine/target/debug/synsema test --labels packages/guests/vela/examples/client/vela_client.syn
+      # Vela v0.3.0 (pkg/wasm/guest_imports.go) refuses at load any module that DECLARES a WASI import
+      # outside a closed set of eight. Rust's std links fd_*/path_*/poll_oneoff/sched_yield even
+      # though the `stdout` ceiling (no_fs) never reaches them, so the built module is post-processed:
+      # tools/wasi-stub replaces every import outside the set by a local stub returning ENOSYS
+      # (fd_prestat_get: EBADF, which ends std's preopen scan cleanly; sched_yield: 0, nothing to
+      # yield to in one thread). From here on EVERY probe runs on the stubbed module — it is what
+      # the release publishes and what a kit embeds its app into.
+      # The tool runs from the repo root on purpose: the guest's .cargo/config.toml would otherwise
+      # cross-compile the tool itself to wasm32-wasip1.
+      # The build and the stub are tools/build.sh, the same script release.yml publishes with: the
+      # source paths remapped (v0.6.48, VG1), so the module does not depend on the checkout's folder.
+      - name: Build the Vela guest (wasm32-wasip1, profile wasm) and stub the WASI imports Vela v0.3.0 refuses
+        run: |
+          cargo test --locked --manifest-path packages/guests/vela/tools/wasi-stub/Cargo.toml
+          bash packages/guests/vela/tools/build.sh engine/target/wasm32-wasip1/wasm/synsema_vela_guest.stubbed.wasm
+      - name: Probe under Node WASI (imports, exports, every entry point, formats, determinism)
+        run: node tests/vela_guest.probe.mjs engine/target/wasm32-wasip1/wasm/synsema_vela_guest.stubbed.wasm
+      - name: Probe under wasmtime-go v1.0.0 (the v0.2.0 Executor's runtime; v0.3.0's import check; compile + instantiate timings)
+        working-directory: packages/guests/vela/tests/wasmtime-go
+        run: go run . ../../../../../engine/target/wasm32-wasip1/wasm/synsema_vela_guest.stubbed.wasm
+      # wasmtime-go v47 is Vela dev's runtime: pinned wasm features, GC off, the closed import set
+      # checked before instantiation, epoch interruption with a 10 s bound per guest operation
+      # (instantiation included). The probe configures it flag by flag as the Executor does.
+      - name: "Probe under wasmtime-go v47 (Vela dev / v0.3.0's runtime: pinned engine, closed imports, epoch bound)"
+        working-directory: packages/guests/vela/tests/wasmtime-go-v47
+        run: go run . ../../../../../engine/target/wasm32-wasip1/wasm/synsema_vela_guest.stubbed.wasm
+      - name: The app slot — embed another program into the stubbed module without a compiler, and probe it
+        # tools/embed.syn finds the slot in the .wasm and overwrites it: what a kit does with the
+        # release asset instead of building. The result must load and answer like a fresh build,
+        # under both runtimes (the slot must survive the stub's re-encoding as one contiguous run).
+        run: |
+          engine/target/debug/synsema test --labels packages/guests/vela/tools/embed.syn
+          engine/target/debug/synsema test --labels packages/guests/vela/tools/verify.syn
+          engine/target/debug/synsema run packages/guests/vela/tools/embed.syn -- engine/target/wasm32-wasip1/wasm/synsema_vela_guest.stubbed.wasm packages/guests/vela/examples/payment_app.syn /tmp/payment.wasm
+          # the payment app speaks novaw's dialect: {type, transfer: {to, amount (hex)}}
+          PAYLOAD='{"type":"transfer","transfer":{"to":"0x2222222222222222222222222222222222222222","amount":"0x1"}}'
+          (cd packages/guests/vela/tests/wasmtime-go && PAYLOAD="$PAYLOAD" go run . /tmp/payment.wasm)
+          (cd packages/guests/vela/tests/wasmtime-go-v47 && PAYLOAD="$PAYLOAD" go run . /tmp/payment.wasm)
+      - name: Size budget (< 50 MB is Vela's upload limit; keep it under 12 MB)
+        run: |
+          sz=$(wc -c < engine/target/wasm32-wasip1/wasm/synsema_vela_guest.stubbed.wasm)
+          echo "bytes: $sz"
+          test "$sz" -lt 12582912

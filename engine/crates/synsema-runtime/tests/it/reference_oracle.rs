@@ -33,7 +33,6 @@ const ROOTS: &[&str] = &[
     "conformance",
     "examples",
     "tests",
-    "packages/guests/vela",
     "specs/compute-bench/alloc",
     "specs/compute-bench/alloc2",
 ];

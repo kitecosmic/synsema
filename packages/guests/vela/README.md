@@ -1,5 +1,7 @@
 # synsema-vela-guest — write a Vela app in Synsema
 
+> **Paused.** This document describes the historical integration. New releases omit the Vela guest. Use an explicit matching tag for older deployments. See [status and reactivation](PAUSED.md).
+
 [Vela](https://docs.horizen.io/vela/introduction/) (Horizen) runs application logic inside a TEE
 and settles the result onchain. Its Executor instantiates a WebAssembly module once and calls a
 fixed set of exports with pointers into the guest's memory. This crate is that module: the Synsema

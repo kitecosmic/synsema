@@ -1,5 +1,7 @@
 # Changelog
 
+- Upcoming releases pause only the Vela adapter. They omit `synsema-vela-guest.wasm` and its checksum. Existing releases remain available. Generic WASM, attested execution and blockchain APIs are unchanged. See [Vela compatibility](packages/guests/vela/PAUSED.md).
+
 - Package top-level capability errors now explain that the operation must move into a task declaring the capability, even if another task already declares it.
 
 Notable changes to the Synsema language, engine and tooling. The entries that matter most are the

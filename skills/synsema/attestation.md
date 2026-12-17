@@ -488,9 +488,9 @@ v0.6.24, `release.yml@refs/tags/v0.6.24` at commit `8284861`. This is the check 
 `attested-image` runs on the Linux binary before it ever goes into the image whose digest
 `measurements.json` publishes.
 
-**3. Reproducibility — can someone else get the same bytes?** For the **Vela guest** the release
-rebuilds `synsema-vela-guest.wasm` on two different Ubuntu versions with the pinned toolchain and
-compares both against the asset it published; since v0.6.48 one of the two builds from another
+**3. Reproducibility — can someone else get the same bytes?** The **Vela guest** is paused. Earlier releases
+rebuilt `synsema-vela-guest.wasm` on two different Ubuntu versions with the pinned toolchain and
+compared both against the published asset; since v0.6.48 one of the two builds from another
 folder with another `CARGO_HOME`. On v0.6.51 all three agreed: `8e21f25051b059735e21c424747f4cf5d0548650673866e586c6ba9461dea7ee`. It matters there because
 the chain verifies a `wasmSha256`, so "rebuild it yourself and compare" is a real check a
 counterparty can run: from a checkout of the tag, on Linux or WSL, `SYNSEMA_VERSION=<the tag> bash
@@ -499,7 +499,7 @@ folder (before v0.6.48 it held only in the runner's own path). Native Windows do
 (the paths inside the module keep `\`) and the script refuses to run there. Without
 `SYNSEMA_VERSION` set to the tag the hash is another: the engine bakes its version into the module.
 
-**What is not promised, stated plainly.** That comparison **warns, it does not fail** the release:
+**What is not promised, stated plainly.** That comparison **warned without failing** the release:
 reproducibility is *reported*, not guaranteed. And the four native binaries have **no reproducibility
 check at all** — what is guaranteed for them is the provenance of level 2. Empirically, the Linux
 binary of v0.6.24 came out byte-identical across two independent release runs

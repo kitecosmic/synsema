@@ -280,8 +280,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          # Only the four platform binaries of this run; every other artifact (wasm-assets,
-          # guest-sha-*, vela-guest-published-sha) has a name that does not start with `synsema-`.
+          # Only the four platform binaries match this prefix.
           pattern: synsema-*
           merge-multiple: true
       - name: Every artifact is the file build hashed
@@ -309,11 +308,7 @@ jobs:
   # (navegador/Node/Python/Go). Misma SYNSEMA_VERSION horneada (`synsema-wasm --version`,
   # `version()` de la ABI). El playground de la doc y el paquete npm apuntan a estos assets.
   #
-  # Este job COMPILA y SONDEA, y no pide ningún permiso elevado: corre cargo, dos módulos de
-  # wasmtime-go, Node y el intérprete recién construido — la superficie de terceros más grande del
-  # release. Firmar y publicar es `wasm-publish`, que no compila nada. `needs: prepare` porque el
-  # paso de subida crea la Release si no existe, que es exactamente la carrera que `prepare`
-  # centraliza para evitar (ver el comentario de `prepare`).
+  # El build de WASM usa permisos de lectura. La firma queda en wasm-publish.
   wasm:
     needs: prepare
     runs-on: ubuntu-26.04
@@ -323,19 +318,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Node 24, not 22: the Vela guest probe (tests/vela_guest.probe.mjs) runs here on the module the
-      # release publishes, and Node 22.x segfaults intermittently inside V8 while executing it (see
-      # packages/guests/vela/README.md).
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
-      # Go 1.24 + cgo for the two wasmtime-go probes (v1.0.0 = Vela v0.2.0's runtime, v47 = Vela dev's).
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: "1.24"
-          cache-dependency-path: |
-            packages/guests/vela/tests/wasmtime-go/go.sum
-            packages/guests/vela/tests/wasmtime-go-v47/go.sum
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12; toolchain pinned below and in rust-toolchain.toml
         with:
           toolchain: "1.99.1"
@@ -351,47 +333,7 @@ jobs:
           cp engine/target/wasm32-unknown-unknown/wasm/synsema_wasm_web.wasm synsema-wasm-web.wasm
           shasum -a 256 synsema-wasm-wasip1.wasm > synsema-wasm-wasip1.wasm.sha256
           shasum -a 256 synsema-wasm-web.wasm > synsema-wasm-web.wasm.sha256
-      # Guest de Vela con la app de ejemplo embebida (packages/guests/vela): para desplegar algo en
-      # el starter kit de Vela antes de escribir una línea; el propio se construye con SYNSEMA_VELA_APP.
-      # The published asset is the STUBBED module: Vela v0.3.0 (pkg/wasm/guest_imports.go) refuses at
-      # load any module declaring a WASI import outside its closed set of eight, and Rust's std
-      # (rustc 1.99.1) links seventeen more that the `stdout` ceiling never reaches. tools/wasi-stub
-      # replaces them by local stubs returning ENOSYS (fd_prestat_get: EBADF; sched_yield: 0).
-      # Every probe below runs on that module, and it is the one a kit embeds its app into with
-      # tools/embed.syn.
-      - name: Build the Vela guest (example app) and stub the imports Vela v0.3.0 refuses
-        env:
-          SYNSEMA_VERSION: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          # The same script as ci.yml and `guest-reproducible`: source paths remapped (v0.6.48, VG1).
-          bash packages/guests/vela/tools/build.sh synsema-vela-guest.wasm
-          shasum -a 256 synsema-vela-guest.wasm > synsema-vela-guest.wasm.sha256
-      # The hash of the guest this run produced, handed to `guest-reproducible-compare` as a small
-      # artifact of its own (it needs the hash, not the 7 MB module).
-      - name: Hand the built guest's hash to the reproducibility check
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: vela-guest-published-sha
-          path: synsema-vela-guest.wasm.sha256
-      - name: Probe the Vela guest as the Executor drives it (Node WASI; wasmtime-go v1.0.0 and v47)
-        run: |
-          set -euo pipefail
-          node tests/vela_guest.probe.mjs synsema-vela-guest.wasm
-          (cd packages/guests/vela/tests/wasmtime-go && go run . ../../../../../synsema-vela-guest.wasm)
-          (cd packages/guests/vela/tests/wasmtime-go-v47 && go run . ../../../../../synsema-vela-guest.wasm)
-      # What a kit does with the asset: embed its program without a compiler, then load it. The native
-      # binary is only needed to run embed.syn (a debug build; the release binaries come from `build`).
-      - name: Embed another program into the built module (tools/embed.syn) and probe it; size budget
-        run: |
-          set -euo pipefail
-          cargo build --locked --manifest-path engine/Cargo.toml -p synsema-cli
-          engine/target/debug/synsema run packages/guests/vela/tools/embed.syn -- synsema-vela-guest.wasm packages/guests/vela/examples/payment_app.syn /tmp/payment.wasm
-          PAYLOAD='{"type":"transfer","transfer":{"to":"0x2222222222222222222222222222222222222222","amount":"0x1"}}'
-          (cd packages/guests/vela/tests/wasmtime-go && PAYLOAD="$PAYLOAD" go run . /tmp/payment.wasm)
-          (cd packages/guests/vela/tests/wasmtime-go-v47 && PAYLOAD="$PAYLOAD" go run . /tmp/payment.wasm)
-          sz=$(wc -c < synsema-vela-guest.wasm); echo "synsema-vela-guest.wasm: $sz bytes"; test "$sz" -lt 12582912
-      # The three assets travel to `wasm-publish` as a run artifact, so the job that signs them does
+      # The two assets travel to `wasm-publish` as a run artifact, so the job that signs them does
       # not rebuild (or trust) anything: it re-checks every file against its .sha256 first.
       - name: Upload the wasm assets for the publishing job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -402,18 +344,12 @@ jobs:
             synsema-wasm-wasip1.wasm.sha256
             synsema-wasm-web.wasm
             synsema-wasm-web.wasm.sha256
-            synsema-vela-guest.wasm
-            synsema-vela-guest.wasm.sha256
 
   # Firma y publica lo que `wasm` construyó, sin compilar nada: baja los artefactos del run, los
   # vuelve a comprobar contra sus `.sha256`, los atesta y los adjunta a la Release. Es el único job
   # del lado wasm con `id-token`/`attestations`, por la misma razón que `attest-binaries`: no correr
   # código de terceros al lado de la firma. El `npm publish` de `@synsema/wasm` vive acá porque el
   # trusted publishing de npm (OIDC, sin tokens) necesita el `id-token` del run.
-  #
-  # Provenance SLSA de los tres assets — el guest de Vela sobre todo, porque Vela verifica su
-  # SHA-256 on-chain y un cliente puede comprobar que ese hash lo construyó este workflow desde este
-  # tag: `gh attestation verify synsema-vela-guest.wasm --repo kitecosmic/synsema`.
   wasm-publish:
     needs: wasm
     if: startsWith(github.ref, 'refs/tags/')
@@ -435,7 +371,7 @@ jobs:
       - name: The artifacts are the files wasm built
         run: |
           set -euo pipefail
-          for a in synsema-wasm-wasip1.wasm synsema-wasm-web.wasm synsema-vela-guest.wasm; do
+          for a in synsema-wasm-wasip1.wasm synsema-wasm-web.wasm; do
             sha256sum -c "$a.sha256"
           done
       - name: Attest build provenance (wasm assets)
@@ -444,7 +380,6 @@ jobs:
           subject-path: |
             synsema-wasm-wasip1.wasm
             synsema-wasm-web.wasm
-            synsema-vela-guest.wasm
       - name: Upload to Release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
@@ -453,8 +388,6 @@ jobs:
             synsema-wasm-wasip1.wasm.sha256
             synsema-wasm-web.wasm
             synsema-wasm-web.wasm.sha256
-            synsema-vela-guest.wasm
-            synsema-vela-guest.wasm.sha256
       # npm: @synsema/wasm con el MISMO .wasm del release adentro (el package.json lo lista
       # en `files`; en el repo está gitignoreado). La versión es la del tag sin la `v`.
       # Sin token: TRUSTED PUBLISHING (OIDC) — npm confía en este workflow de este repo
@@ -542,124 +475,6 @@ jobs:
             fi
             (cd "out/$d" && npm publish --provenance --access public)
           done
-
-  # Reproducibility of the published Vela guest, MEASURED rather than promised. The same commit is
-  # built and stubbed on two runners (ubuntu-26.04 and ubuntu-22.04) with the pinned toolchain:
-  # `--locked` on both lockfiles and rustc 1.99.1 exactly — rust-toolchain.toml at the repo root
-  # pins it for rustup, and the same version is passed to dtolnay/rust-toolchain, which does not
-  # read that file. The compare job then puts THREE hashes side by side: the two rebuilds and the
-  # asset that was actually published — re-downloaded from the Release on a tag run, so the
-  # comparison is against what a user gets, not against a number this same workflow reported.
-  # A difference is a warning with all three SHAs and does NOT fail the release: a verifier relies
-  # on the provenance attestation, and this job only says whether "rebuild it yourself" holds too.
-  # Since v0.6.48 (VG1) the ubuntu-22.04 leg also builds from ANOTHER folder with ANOTHER CARGO_HOME
-  # (a copy of the checkout under /tmp): before, both legs ran in /home/runner/work/synsema/synsema
-  # with /home/runner/.cargo, so the job checked the compiler and never the path, and the module did
-  # depend on the path (Horizen only reached the published hash by copying the runner's folders).
-  guest-reproducible:
-    name: guest-reproducible (${{ matrix.os }})
-    needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-26.04
-            relocate: false
-          - os: ubuntu-22.04
-            relocate: true
-    runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12; toolchain pinned below and in rust-toolchain.toml
-        with:
-          toolchain: "1.99.1"
-          targets: wasm32-wasip1
-      - name: Build and stub the Vela guest
-        env:
-          SYNSEMA_VERSION: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          rustc -Vv | tee rustc.txt
-          out="$GITHUB_WORKSPACE"
-          if [ "${{ matrix.relocate }}" = "true" ]; then
-            # Another folder, another name and another CARGO_HOME (the registry is downloaded again
-            # there); the toolchain is the same rustup one.
-            mkdir -p /tmp/elsewhere
-            cp -a "$GITHUB_WORKSPACE" /tmp/elsewhere/repo-copy
-            cd /tmp/elsewhere/repo-copy
-            export CARGO_HOME=/tmp/cargo-elsewhere
-            mkdir -p "$CARGO_HOME"
-          fi
-          echo "building in $(pwd) with CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" | tee -a "$out/rustc.txt"
-          bash packages/guests/vela/tools/build.sh synsema-vela-guest.wasm
-          sha256sum synsema-vela-guest.wasm | awk '{print $1}' > "$out/guest.sha256"
-          sha256sum engine/target/wasm32-wasip1/wasm/synsema_vela_guest.wasm | awk '{print $1}' > "$out/guest-unstubbed.sha256"
-          echo "${{ matrix.os }}: stubbed $(cat "$out/guest.sha256"), unstubbed $(cat "$out/guest-unstubbed.sha256")"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: guest-sha-${{ matrix.os }}
-          path: |
-            guest.sha256
-            guest-unstubbed.sha256
-            rustc.txt
-
-  guest-reproducible-compare:
-    # `wasm-publish` too, so that on a tag run the asset is already attached and can be
-    # re-downloaded; on a branch dispatch that job is skipped and the check falls back to the hash
-    # the `wasm` job reported (stated as such in the log, never called "the published asset").
-    needs: [guest-reproducible, wasm, wasm-publish]
-    if: always() && needs.guest-reproducible.result == 'success' && needs.wasm.result == 'success'
-    runs-on: ubuntu-26.04
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: guest-sha-*
-          path: shas
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: vela-guest-published-sha
-          path: published
-      # The real published asset, fetched from the Release like any user would. Falls back to the
-      # hash `wasm` reported when there is nothing published yet (branch dispatch), and says which.
-      - name: Fetch the published asset's hash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          if [ "${{ startsWith(github.ref, 'refs/tags/') }}" = "true" ] && \
-             gh release download "$TAG" -R "$REPO" --pattern synsema-vela-guest.wasm -O released.wasm 2>/dev/null; then
-            sha256sum released.wasm | awk '{print $1}' > published.sha256
-            echo "source=the Release asset of $TAG (re-downloaded)" > published.source
-          else
-            awk '{print $1}' published/synsema-vela-guest.wasm.sha256 > published.sha256
-            echo "source=the hash the wasm job reported (nothing published on this run)" > published.source
-          fi
-          cat published.source; cat published.sha256
-      - name: Compare the two rebuilds with the published asset (warn on a difference, never fail)
-        run: |
-          set -euo pipefail
-          published=$(cat published.sha256)
-          echo "published: $published ($(cut -d= -f2 published.source))"
-          summary="published=$published"
-          for d in shas/*/; do
-            leg=$(basename "$d" | sed 's/^guest-sha-//')
-            echo "== $leg"; echo "stubbed:   $(cat "$d/guest.sha256")"; echo "unstubbed: $(cat "$d/guest-unstubbed.sha256")"; grep -E '^(release|host|commit-hash|building)' "$d/rustc.txt" || true
-            summary="$summary $leg=$(cat "$d/guest.sha256")"
-          done
-          distinct=$( { echo "$published"; cat shas/*/guest.sha256; } | sort -u | wc -l)
-          if [ "$distinct" = "1" ]; then
-            echo "::notice title=Vela guest reproducible::ubuntu-26.04, ubuntu-22.04 and the published asset agree on synsema-vela-guest.wasm: $published"
-          else
-            echo "::warning title=Vela guest NOT bit-for-bit reproducible::$summary — the release stays valid (its provenance attestation is what a verifier checks); reproducibility is reported, not promised"
-          fi
 
   # The attested base image for a container or VM where Synsema is its own host. Built only when
   # packages/attested/Dockerfile exists; the image's digest is published as measurements.json so a
