@@ -140,14 +140,37 @@ def package_bpe(source):
     source.write_text(program, encoding="utf-8")
 
 
-def training_source(folder, training_corpus):
+def inline_softmax(body):
+    """Keep one timer around exp(logits - mx) in both compared binaries."""
+    changes = [
+        ("    let cen be logits - mx\n    let s2 be now()\n    let ex be exp(cen)",
+         "    let ex be exp(logits - mx)"),
+        ("    set t_centrar to t_centrar + (s2 - s1)\n    set t_exp to t_exp + (s3 - s2)",
+         "    set t_exp to t_exp + (s3 - s1)"),
+        ('set phases["centrar"] to t_centrar * 1000 / reps\nset phases["exp"] to t_exp * 1000 / reps',
+         'set phases["center_exp"] to t_exp * 1000 / reps'),
+    ]
+    for old, new in changes:
+        if body.count(old) != 1:
+            raise ValueError(f"unexpected training fixture near {old}")
+        body = body.replace(old, new)
+    return body
+
+
+def training_source(folder, training_corpus, inline=False):
     template = FIXTURES / "training.syn"
-    if training_corpus is None:
+    if training_corpus is None and not inline:
         return template
     folder.mkdir()
+    body = template.read_text(encoding="utf-8")
+    if inline:
+        body = inline_softmax(body)
+    probe = folder / "training.syn"
+    if training_corpus is None:
+        probe.write_text(body, encoding="utf-8")
+        return probe
     shutil.copyfile(FIXTURES / "bpe/tokenizador.syn", folder / "tokenizador.syn")
     shutil.copyfile(training_corpus, folder / "corpus.txt")
-    body = template.read_text(encoding="utf-8")
     prefix = '''intent: "Measure f32 bigram training after BPE"
 require file.read("./corpus.txt")
 use "./tokenizador.syn" as tok
@@ -156,7 +179,6 @@ let m be tok.entrenar(texto, 512)
 let ids be tok.codificar(m, texto)
 let V be tok.tam_vocab(m)
 '''
-    probe = folder / "training.syn"
     probe.write_text(prefix + body[body.index("let D be 16"):], encoding="utf-8")
     return probe
 
@@ -219,6 +241,7 @@ def main():
     ap.add_argument("--node", action="store_true", help="also validate and measure Node BPE")
     ap.add_argument("--labels", action="store_true", help="enable information-flow labels")
     ap.add_argument("--check-matrices", action="store_true", help="extra untimed differential training run")
+    ap.add_argument("--inline-softmax", action="store_true", help="time exp(logits - mx) as one expression")
     ap.add_argument("--candidate", type=Path)
     ap.add_argument("--corpus", type=Path)
     ap.add_argument("--training-corpus", type=Path, help="tokenize this file instead of generating ids")
@@ -258,7 +281,9 @@ def main():
             if args.package:
                 package_bpe(cases["bpe"])
         if args.case != "bpe":
-            cases["training"] = training_source(Path(tmp) / "training", args.training_corpus)
+            cases["training"] = training_source(Path(tmp) / "training", args.training_corpus, args.inline_softmax)
+            meta["inline_softmax"] = args.inline_softmax
+            meta["training_source_sha256"] = digest(cases["training"].read_bytes())
         configurations = [(label, mode) for label in binaries for mode in ("jit", "vm")]
         if args.check_matrices and "training" in cases:
             probe = checked_training(cases["training"], cases["training"].parent if args.training_corpus else Path(tmp))

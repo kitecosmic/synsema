@@ -11,6 +11,18 @@ import libraries as lib
 
 
 class LibraryBenchTests(unittest.TestCase):
+    def test_inline_softmax_keeps_one_timer_and_the_original_fixture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "training"
+            original = lib.training_source(folder, None).read_text(encoding="utf-8")
+            combined = lib.training_source(folder, None, True).read_text(encoding="utf-8")
+            self.assertIn("let ex be exp(cen)", original)
+            self.assertIn("let ex be exp(logits - mx)", combined)
+            self.assertNotIn("s2 be now()", combined)
+            self.assertIn('phases["center_exp"]', combined)
+            with self.assertRaises(ValueError):
+                lib.inline_softmax(combined)
+
     def test_corpus_is_identical_across_line_endings(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "input"
@@ -62,6 +74,24 @@ class LibraryBenchTests(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv("SYNSEMA_PERF_BIN"), "optional diagnostic CLI")
 class DiagnosticBinaryTests(unittest.TestCase):
+    def test_centered_exp_requires_an_immediate_consumer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "centered.syn"
+            source.write_text("""let a be ones([2, 32], dtype = "f32")
+let b be ones([2, 1], dtype = "f32")
+let total be 0.0
+each i in range(0, 4)
+    let ex be exp(a - b)
+    let diff be a - b
+    let separate be exp(diff)
+    set total to total + sum(ex) + sum(separate) + sum(diff)
+print(total)
+""", encoding="utf-8")
+            for labels in (False, True):
+                value, row = lib.measure(Path(os.environ["SYNSEMA_PERF_BIN"]).resolve(), source, True, labels)
+                self.assertEqual(value, 512)
+                self.assertEqual(row["diagnostics"]["regions"]["FUSED_SUB_EXP"]["calls"], 0 if labels else 3)
+
     def test_fused_gradient_reads_divisor_each_time_and_preserves_aliases(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "gradient.syn"

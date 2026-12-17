@@ -3160,7 +3160,7 @@ impl Interpreter {
                     let a = self.opnd(&chunk, &env, base, a, at)?;
                     let b = self.opnd(&chunk, &env, base, b, at)?;
                     if op == BinOp::Sub && matches!(a, SynValue::Array(_))
-                        && self.vm_sub_div(&chunk, &env, base, &mut pc, dst, &a, &b)
+                        && self.vm_fuse_sub(&chunk, &env, base, &mut pc, dst, &a, &b)
                     {
                         return Ok(());
                     }
@@ -3779,13 +3779,13 @@ impl Interpreter {
     // así el despacho de las instrucciones calientes queda chico y el compilador no lo reacomoda
     // cada vez que cambia uno de estos.
 
-    /// Una resta consumida por la división, con a lo sumo una lectura de
+    /// Una resta consumida por exp o la división, con a lo sumo una lectura de
     /// variable para el divisor. No se salta ningún Steps ni CheckCancel.
     /// Si falta la variable o la forma no coincide se ejecutan las dos
     /// operaciones originales, con sus ubicaciones y prioridad de errores.
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn vm_sub_div(
+    fn vm_fuse_sub(
         &mut self, chunk: &Chunk, env: &Rc<RefCell<Environment>>, base: usize,
         pc: &mut usize, dst: Reg, a: &SynValue, b: &SynValue,
     ) -> bool {
@@ -3793,6 +3793,28 @@ impl Interpreter {
             return false;
         }
         let Some(next) = chunk.code.get(*pc).map(Cell::get) else { return false };
+        if let Ins::CallBuiltin { dst: out, func, args, n: 1, site } = next {
+            // Sólo la llamada posicional directa. El resto conserva el despacho
+            // normal, incluso con auditoría, recursos retenidos o marcas de paquete.
+            if args != dst || func == dst || chunk.mark != 0 || self.labels
+                || self.recursion_depth >= MAX_RECURSION || !self.pending_kwargs.is_empty()
+                || chunk.sites[site as usize].names.is_some() || crate::audit_loc::around() != 0
+            {
+                return false;
+            }
+            let SynValue::Builtin(bt) = &self.vm_regs[base + func as usize] else { return false };
+            if bt.name != "exp" || bt.param_names.is_some() || bt.meta.lineage_source
+                || !EXP_BUILTIN.with(|f| Rc::ptr_eq(f, &bt.func))
+            {
+                return false;
+            }
+            let Some(result) = crate::arrays::sub_exp_f32(a, b) else { return false };
+            self.put(base, func, SynValue::Nothing);
+            self.put(base, args, SynValue::Nothing);
+            self.put(base, out, result);
+            *pc += 1;
+            return true;
+        }
         let load = match next {
             Ins::LoadGlobal { dst, name, ic } | Ins::LoadName { dst, name, ic } => Some((dst, name, ic)),
             _ => None,

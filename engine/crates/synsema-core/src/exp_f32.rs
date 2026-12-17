@@ -81,6 +81,28 @@ fn scalar_block(input: &[f32]) -> [f32; 4] {
 
 pub(crate) const MIN_LEN: usize = 64;
 
+/// `exp(x - centro)` por fila. Con un ancho múltiplo de cuatro cada
+/// bloque coincide con el de vectorized sobre la matriz ya centrada.
+#[inline(never)]
+pub(crate) fn centered(input: &[f32], centers: &[f32], width: usize) -> Option<Vec<f32>> {
+    if input.len() < MIN_LEN || width == 0 || !width.is_multiple_of(4)
+        || centers.len().checked_mul(width) != Some(input.len())
+    {
+        return None;
+    }
+    let simd = pulp::x86::V3::try_new()?;
+    Some(simd.vectorize(|| {
+        let mut out = Vec::with_capacity(input.len());
+        for (row, &center) in input.chunks_exact(width).zip(centers) {
+            for chunk in row.chunks_exact(4) {
+                let values: [f32; 4] = std::array::from_fn(|i| (chunk[i] as f64 - center as f64) as f32);
+                out.extend_from_slice(&block(simd, &values));
+            }
+        }
+        out
+    }))
+}
+
 #[inline(never)]
 pub(crate) fn vectorized(input: &[f32]) -> Option<Vec<f32>> {
     if input.len() >= MIN_LEN {

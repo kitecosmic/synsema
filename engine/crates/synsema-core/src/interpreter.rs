@@ -492,6 +492,12 @@ pub type CallArgs = Vec<(Option<String>, SynValue)>;
 pub type BuiltinFn =
     Rc<dyn Fn(&mut Interpreter, &[SynValue], &SourceLocation) -> Result<SynValue, Control>>;
 
+thread_local! {
+    // El host puede registrar otra función con el mismo nombre. La VM
+    // sólo fusiona la implementación del motor, identificada por su Rc.
+    static EXP_BUILTIN: BuiltinFn = Rc::new(|_i, a, _l| crate::math::exp(a));
+}
+
 /// T5 (ronda 8) — envuelve un builtin que PARSEA entrada externa con su variante **total**: con
 /// un argumento de más, el último es el valor de reemplazo y el builtin no lanza.
 ///
@@ -5866,7 +5872,7 @@ impl Interpreter {
         self.register("hypot", 2, Rc::new(|_i, a, _l| crate::math::hypot(a)));
         self.register("pow", 2, Rc::new(|_i, a, _l| crate::math::pow(a)));
         // exp / log
-        self.register("exp", 1, Rc::new(|_i, a, _l| crate::math::exp(a)));
+        self.register("exp", 1, EXP_BUILTIN.with(Rc::clone));
         self.register("ln", 1, Rc::new(|_i, a, _l| crate::math::ln(a)));
         self.register("log10", 1, Rc::new(|_i, a, _l| crate::math::log10(a)));
         self.register("log2", 1, Rc::new(|_i, a, _l| crate::math::log2(a)));

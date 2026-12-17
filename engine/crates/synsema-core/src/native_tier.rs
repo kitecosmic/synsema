@@ -941,7 +941,7 @@ pub mod diagnostics {
             }
         };
     }
-    regions!(VM, TREE, BUILTIN, NATIVE_TASK, NATIVE_LOOP, HOST, COMPILE, REDUCE, MATMUL, MAP, ARRAY_OP, FUSED_SUB_DIV, WIDEN);
+    regions!(VM, TREE, BUILTIN, NATIVE_TASK, NATIVE_LOOP, HOST, COMPILE, REDUCE, MATMUL, MAP, ARRAY_OP, FUSED_SUB_DIV, FUSED_SUB_EXP, WIDEN);
 
     static F32_ELEMENTS: AtomicU64 = AtomicU64::new(0);
     static F32_COPIES: AtomicU64 = AtomicU64::new(0);

@@ -784,6 +784,31 @@ pub(crate) fn sub_div_f32(a: &SynValue, b: &SynValue, n: i64) -> Option<SynValue
     Some(syn_array32(result))
 }
 
+/// Caso contiguo [filas, columnas] - [filas, 1] seguido de exp.
+pub(crate) fn sub_exp_f32(a: &SynValue, b: &SynValue) -> Option<SynValue> {
+    let (SynValue::Array(a), SynValue::Array(b)) = (a, b) else { return None };
+    let (NdArray::F32(a), NdArray::F32(b)) = (&**a, &**b) else { return None };
+    let &[rows, width] = a.shape() else { return None };
+    if width == 0 || b.shape() != [rows, 1] {
+        return None;
+    }
+    let (input, centers) = (a.as_slice()?, b.as_slice()?);
+    #[cfg(feature = "perf-diagnostics")]
+    let _region = crate::native_tier::diagnostics::FUSED_SUB_EXP.enter();
+    #[cfg(target_arch = "x86_64")]
+    if let Some(data) = crate::exp_f32::centered(input, centers, width) {
+        return Some(syn_array32(ArrayD::from_shape_vec(a.raw_dim(), data).ok()?));
+    }
+    let mut data = Vec::with_capacity(input.len());
+    for (row, &center) in input.chunks_exact(width).zip(centers) {
+        data.extend(row.iter().map(|&x| {
+            let difference = (x as f64 - center as f64) as f32;
+            (difference as f64).exp() as f32
+        }));
+    }
+    Some(syn_array32(ArrayD::from_shape_vec(a.raw_dim(), data).ok()?))
+}
+
 /// Dos arrays `f64` con broadcasting.
 fn binop_arrays_f64(a: &ArrayD<f64>, b: &ArrayD<f64>, op: &str) -> Result<SynValue, Control> {
     match broadcast_shape(a.shape(), b.shape()) {
@@ -2513,6 +2538,38 @@ fn in_use() -> Control {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn centered_exp_matches_separate_operations() {
+        use super::*;
+        let make = |rows, cols, data| syn_array32(ArrayD::from_shape_vec(IxDyn(&[rows, cols]), data).unwrap());
+        for width in [1, 5, 32, 127, 512] {
+            let values = [0.0, -0.0, -103.5, -80.0, 80.0, 89.0, 1.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN];
+            let a = make(3, width, values.into_iter().cycle().take(3 * width).collect());
+            let b = make(3, 1, vec![0.125, -1.25, 2.0_f32.powi(-25)]);
+            let Some(Ok(tmp)) = array_binop(&a, &b, "-") else { panic!() };
+            let Ok(SynValue::Array(expected)) = crate::math::exp(&[tmp]) else { panic!() };
+            let Some(SynValue::Array(got)) = sub_exp_f32(&a, &b) else { panic!() };
+            let (NdArray::F32(x), NdArray::F32(y)) = (&*expected, &*got) else { panic!() };
+            assert_eq!(x.shape(), y.shape());
+            for (u, v) in x.iter().zip(y) {
+                assert!(u.to_bits() == v.to_bits() || (u.is_nan() && v.is_nan()));
+            }
+            assert!(sub_exp_f32(&a, &make(1, 1, vec![0.0])).is_none());
+        }
+    }
+
+    #[test]
+    fn centered_exp_respects_host_replacement() {
+        let mut interp = crate::interpreter::Interpreter::new();
+        interp.register_builtin("exp", 1, std::rc::Rc::new(|_, _, _| Ok(super::syn_int(42))));
+        let program = crate::parser::parse_source(
+            "let a be ones([2, 32], dtype = \"f32\")\nlet b be ones([2, 1], dtype = \"f32\")\neach i in range(0, 4)\n    print(exp(a - b))\n",
+            "<host-exp>",
+        ).unwrap();
+        assert!(interp.execute(&program).is_ok());
+        assert_eq!(interp.output, ["42", "42", "42", "42"]);
+    }
+
     #[test]
     fn sub_div_preserves_the_intermediate_f32_rounding() {
         use super::*;
