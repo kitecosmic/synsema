@@ -2596,6 +2596,17 @@ pub(crate) fn build(
                     vs.put_nothing(&mut b, r as usize);
                 }
             }
+            NIns::IntArith { dst, op: NArith::Mod, a, b: NOpnd::Const(NConst::Int(d)) } if d > 0 && (d as u64).is_power_of_two() => {
+                // Con módulo de piso, los bits bajos dan el resto incluso para
+                // dividendos negativos. Sólo queda la guarda del dividendo.
+                let ex = if f.opnd_kind(&st, a) == Kind::Int { None } else { Some(exit_before!(pc)) };
+                let x = int_opnd(&mut b, &vs, &st, a, ex);
+                if dst != DISCARD {
+                    let mask = b.ins().iconst(I64, d - 1);
+                    let r = b.ins().band(x, mask);
+                    vs.put_int(&mut b, dst as usize, r);
+                }
+            }
             NIns::IntArith { dst, op, a, b: rb } => {
                 let ex = exit_before!(pc);
                 let x = int_opnd(&mut b, &vs, &st, a, Some(ex));

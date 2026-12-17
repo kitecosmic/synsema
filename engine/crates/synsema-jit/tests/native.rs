@@ -8,6 +8,47 @@ use synsema_core::interpreter::{run_source, Control, Interpreter};
 use synsema_core::native_tier;
 use synsema_core::parser::parse_source;
 
+#[test]
+fn power_of_two_modulo_keeps_floor_semantics() {
+    synsema_jit::install();
+    let before = native_tier::stats();
+    let r = run_source(
+        concat!(
+            "let total be 0\n",
+            "each i in range(0, 65536)\n",
+            "    let x be i - 32768\n",
+            "    set total to total + x % 256 + x % 1\n",
+            "print(total)\n",
+        ),
+        "mod_floor.syn",
+    );
+    assert!(r.success, "{:?}", r.errors);
+    assert_eq!(r.output, vec!["8355840"]);
+    assert!(native_tier::stats().osr > before.osr);
+}
+
+#[test]
+fn power_of_two_modulo_exits_before_a_big_dividend() {
+    synsema_jit::install();
+    let before = native_tier::stats();
+    let r = run_source(
+        concat!(
+            "let xs be [0, -1, -257, 256, -9223372036854775808]\n",
+            "let s be 0\n",
+            "each i in range(0, 50000)\n",
+            "    when i == 45000\n",
+            "        set xs[0] to 9223372036854775811\n",
+            "    set s to s + xs[i % 5] % 256\n",
+            "print(s)\n",
+        ),
+        "mod_big.syn",
+    );
+    assert!(r.success, "{:?}", r.errors);
+    assert_eq!(r.output, vec!["5103000"]);
+    let after = native_tier::stats();
+    assert!(after.osr > before.osr && after.deopts > before.deopts);
+}
+
 /// v0.6.63: las claves enteras de un mapa deben permanecer en el nivel nativo
 /// y conservar su representación textual.
 #[test]
