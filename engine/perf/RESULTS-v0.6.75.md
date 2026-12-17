@@ -90,6 +90,23 @@ No hay evidencia suficiente para afirmar una mejora estable en tiempo.
 Pasaron las 22 pruebas nativas. Repetir el guard y medir el candidato final sin
 instrumentación. La auditoría sigue separada del trabajo de motor.
 
+### Memoria en Windows y estado del CI
+
+El [guard de a151e28](https://github.com/kitecosmic/synsema/actions/runs/50036390275)
+pasó. Se canceló la release de prueba de ese commit para evitar solapar trabajos.
+No hay medición PGO de ese cambio.
+
+Sondeo local de BPE con VirtualQueryEx, agrupando MEM_COMMIT de tipo MEM_PRIVATE
+por AllocationBase al observar un nuevo máximo de memoria privada del proceso.
+En .74 y a608248, respectivamente, el bloque mayor sumó 47296 y 51392 KiB.
+La diferencia de 4096 KiB se repitió con MIMALLOC_EAGER_COMMIT=0. Las regiones
+ejecutables fuera de las imágenes sumaron 12 y 56 KiB. Esto ubica el aumento
+en un bloque privado grande. No determina cuántos bytes siguen vivos ni qué
+asignación lo hace crecer. Para aislarlo, medir bytes vivos y máximo por fase
+con el asignador de diagnóstico antes de tocar la política de memoria.
+La sonda opcional MIMALLOC_SHOW_STATS=1 terminó con 0xC0000005 en ambos
+binarios locales. Las ejecuciones sin esa opción finalizaron con código cero.
+
 ## Registro de la primera entrega y referencias para continuar
 
 Rama `feat/v0675-hot-regions`, motor `c3f88b3`, base .74 `dbcbdc3`
