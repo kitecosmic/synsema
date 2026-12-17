@@ -233,7 +233,30 @@ fn threads_for(m: usize, k: usize, n: usize, cap: usize, min_work: usize) -> usi
     let work = m.saturating_mul(k).saturating_mul(n);
     let by_work = (work / min_work).max(1);
     let by_tiles = (m.max(n) / MIN_TILE).max(1);
-    cap.min(by_work).min(by_tiles).max(1)
+    adjust_split(cap.min(by_work).min(by_tiles).max(1), work, min_work)
+}
+
+// En Windows, un único auxiliar cuesta más de lo que ahorra en productos
+// medianos. Con tres o más participantes se amortiza antes el arranque.
+#[inline]
+fn adjust_split(threads: usize, work: usize, min_work: usize) -> usize {
+    if cfg!(windows) && threads == 2 && work < min_work.saturating_mul(4) {
+        1
+    } else {
+        threads
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn two_way_split_crossover() {
+    let unit = <f32 as Elem>::MIN_WORK;
+    assert_eq!(threads_for(324, 324, 324, 12, unit), 1);
+    assert_eq!(threads_for(384, 384, 384, 2, unit), 1);
+    assert_eq!(threads_for(384, 384, 384, 3, unit), 3);
+    assert_eq!(threads_for(512, 512, 256, 2, unit), 2);
+    assert_eq!(batch_threads::<f32>(8, 192usize.pow(3), 2), 1);
+    assert_eq!(batch_threads::<f32>(8, 256usize.pow(3), 2), 2);
 }
 
 /// Cuántos hilos usar para `batches` productos de `work_each` (m·k·n) cada uno: cada producto va entero
@@ -242,8 +265,9 @@ pub fn batch_threads<T: Elem>(batches: usize, work_each: usize, cap: usize) -> u
     if cfg!(target_family = "wasm") || batches < 2 {
         return 1;
     }
-    let by_work = (batches.saturating_mul(work_each) / T::MIN_WORK).max(1);
-    cap.min(batches).min(by_work).max(1)
+    let work = batches.saturating_mul(work_each);
+    let by_work = (work / T::MIN_WORK).max(1);
+    adjust_split(cap.min(batches).min(by_work).max(1), work, T::MIN_WORK)
 }
 
 // =========================================================
