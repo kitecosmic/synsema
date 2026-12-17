@@ -236,15 +236,54 @@ fn threads_for(m: usize, k: usize, n: usize, cap: usize, min_work: usize) -> usi
     adjust_split(cap.min(by_work).min(by_tiles).max(1), work, min_work)
 }
 
+#[cfg(windows)]
+thread_local! {
+    static BUSY_SERVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// El servidor ya tiene otras peticiones ejecutando. Solo adaptar en hosts
+/// con promesa bit a bit y sin política explícita del operador.
+#[cfg(windows)]
+pub fn with_server_load<R>(busy: bool, job: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BUSY_SERVER.with(|flag| flag.set(self.0));
+        }
+    }
+    let adapt = busy && env_cap() == 0 && matmul_bitwise();
+    let _restore = Restore(BUSY_SERVER.with(|flag| flag.replace(adapt)));
+    job()
+}
+
 // En Windows, un único auxiliar cuesta más de lo que ahorra en productos
 // medianos. Con tres o más participantes se amortiza antes el arranque.
 #[inline]
 fn adjust_split(threads: usize, work: usize, min_work: usize) -> usize {
+    #[cfg(windows)]
+    if threads > 1 && work <= min_work.saturating_mul(8) && BUSY_SERVER.with(|flag| flag.get()) {
+        return 1;
+    }
     if cfg!(windows) && threads == 2 && work < min_work.saturating_mul(4) {
         1
     } else {
         threads
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn server_load_is_scoped() {
+    let unit = <f32 as Elem>::MIN_WORK;
+    with_server_load(true, || {
+        if env_cap() == 0 && matmul_bitwise() {
+            assert_eq!(adjust_split(3, 4 * unit, unit), 1);
+        }
+        assert_eq!(adjust_split(3, 9 * unit, unit), 3);
+    });
+    let failed = std::panic::catch_unwind(|| with_server_load(true, || panic!("handler")));
+    assert!(failed.is_err());
+    assert_eq!(adjust_split(3, 4 * unit, unit), 3);
 }
 
 #[cfg(all(test, windows))]

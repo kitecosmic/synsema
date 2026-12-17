@@ -2301,6 +2301,8 @@ impl PoolShared {
                         }
                     };
                     // Un permiso por job: los nuevos esperan a que se salde la deuda.
+                    #[cfg(windows)]
+                    let busy;
                     {
                         let mut st = shared.lock();
                         st.queued = st.queued.saturating_sub(1);
@@ -2308,9 +2310,15 @@ impl PoolShared {
                             st = shared.cv.wait(st).unwrap_or_else(|e| e.into_inner());
                         }
                         st.permits -= 1;
+                        #[cfg(windows)]
+                        {
+                            busy = shared.fixed > 1 && st.permits < shared.fixed as isize - 1;
+                        }
                     }
                     // Un panic del handler NO debe matar al worker: se traga acá; los
                     // canales del job se dropean y el lado async responde 500. Seguimos.
+                    #[cfg(windows)]
+                    let job = move || synsema_core::matkernel::with_server_load(busy, job);
                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
                     {
                         let mut st = shared.lock();
