@@ -110,7 +110,7 @@ pub(crate) struct Writes {
     pub path_set: ir::FuncRef,
     /// `(ctx, raíz, primer argumento, tag, bits, ptr) -> 0/1`: `AppendInPlace`.
     pub append: ir::FuncRef,
-    pub append_owned: ir::FuncRef,
+    pub append_owned: Option<ir::FuncRef>,
 }
 
 
@@ -156,7 +156,7 @@ impl Helpers {
                 return Some((&[1, 4], true));
             } else if f == w.path_set {
                 return Some((&[1, 4, 8], false));
-            } else if f == w.append || f == w.append_owned {
+            } else if f == w.append || Some(f) == w.append_owned {
                 return Some((&[1, 2, 5], false));
             }
         }
@@ -3286,7 +3286,7 @@ pub(crate) fn build(
                 let owned = h.host.is_some() && plan.prov[pc].as_ref().is_some_and(|p| p[args as usize] == Some(args as usize));
                 let r = if owned {
                     let tmp = b.ins().iconst(I64, place_code(Place::Reg(args)));
-                    b.ins().call(h.writes?.append_owned, &[ctx, rp, ap, it, ib, ip, tmp])
+                    b.ins().call(h.writes?.append_owned?, &[ctx, rp, ap, it, ib, ip, tmp])
                 } else {
                     b.ins().call(h.writes?.append, &[ctx, rp, ap, it, ib, ip])
                 };

@@ -35,7 +35,8 @@ struct Jit {
     /// y `length` de F4.7c).
     reads: [FuncId; 8],
     /// F4.8d: las escrituras (`home`, `home_local`, `path_root`, `path_step`, `path_set`, `append`, `append_owned`).
-    writes: [FuncId; 7],
+    writes: [FuncId; 6],
+    append_owned: Option<FuncId>,
     /// F4.8d2: el host (`exec`, `host_home`).
     host: [FuncId; 2],
     bytes: usize,
@@ -95,7 +96,6 @@ fn new_jit() -> Option<Jit> {
     };
     let (s_deopt, s_index, s_prop, s_1, s_2) = (sig_of(7, false), sig_of(6, true), sig_of(3, true), sig_of(2, true), sig_of(3, true));
     let (s_w2, s_w3, s_w6, s_w9, s_w5) = (sig_of(2, true), sig_of(3, true), sig_of(6, true), sig_of(9, true), sig_of(5, true));
-    let s_append = sig_of(7, true);
     let deopt = module.declare_function("synsema_jit_deopt", Linkage::Import, &s_deopt).ok()?;
     let reads = [
         module.declare_function("synsema_jit_index", Linkage::Import, &s_index).ok()?,
@@ -114,13 +114,12 @@ fn new_jit() -> Option<Jit> {
         module.declare_function("synsema_jit_path_step", Linkage::Import, &s_w6).ok()?,
         module.declare_function("synsema_jit_path_set", Linkage::Import, &s_w9).ok()?,
         module.declare_function("synsema_jit_append", Linkage::Import, &s_w6).ok()?,
-        module.declare_function("synsema_jit_append_owned", Linkage::Import, &s_append).ok()?,
     ];
     let host = [
         module.declare_function("synsema_jit_exec", Linkage::Import, &s_w5).ok()?,
         module.declare_function("synsema_jit_host_home", Linkage::Import, &s_w3).ok()?,
     ];
-    Some(Jit { module, deopt, reads, writes, host, bytes: 0 })
+    Some(Jit { module, deopt, reads, writes, append_owned: None, host, bytes: 0 })
 }
 
 // A failed plan is a normal fallback. Record only fixed stage names.
@@ -167,11 +166,31 @@ fn compile_in(jit: &mut Jit, unit: &NUnit) -> Option<abi::Compiled> {
             let r = jit.reads.map(|id| m.declare_func_in_func(id, &mut ctx.func));
             lower::Reads { index: r[0], prop: r[1], list_body: r[2], list_elem: r[3], truthy: r[4], length: r[5], get: r[6], konst: r[7] }
         });
-        let writes = lower::has_writes(unit, i).then(|| {
+        // Una unidad sin llamadas al host no necesita el adaptador de temporales.
+        let foreign = lower::has_foreign(unit, i);
+        let writes = if lower::has_writes(unit, i) {
+            let append_owned = if foreign {
+                let id = match jit.append_owned {
+                    Some(id) => id,
+                    None => {
+                        let mut sig = m.make_signature();
+                        sig.params.extend((0..7).map(|_| AbiParam::new(I64)));
+                        sig.returns.push(AbiParam::new(I64));
+                        let id = m.declare_function("synsema_jit_append_owned", Linkage::Import, &sig).ok()?;
+                        jit.append_owned = Some(id);
+                        id
+                    }
+                };
+                Some(m.declare_func_in_func(id, &mut ctx.func))
+            } else {
+                None
+            };
             let w = jit.writes.map(|id| m.declare_func_in_func(id, &mut ctx.func));
-            lower::Writes { home: w[0], home_local: w[1], path_root: w[2], path_step: w[3], path_set: w[4], append: w[5], append_owned: w[6] }
-        });
-        let host = lower::has_foreign(unit, i).then(|| {
+            Some(lower::Writes { home: w[0], home_local: w[1], path_root: w[2], path_step: w[3], path_set: w[4], append: w[5], append_owned })
+        } else {
+            None
+        };
+        let host = foreign.then(|| {
             let x = jit.host.map(|id| m.declare_func_in_func(id, &mut ctx.func));
             lower::HostFns { exec: x[0], home: x[1] }
         });

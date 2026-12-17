@@ -351,37 +351,35 @@ pub(crate) extern "C" fn synsema_jit_path_set(
 /// F4.8d: `AppendInPlace`: si `arg0` es la lista de la raíz (el lugar de la variable), agrega el
 /// elemento en ella; 1 si lo hizo.
 pub(crate) extern "C" fn synsema_jit_append(ctx: *mut Ctx, root: *mut SynValue, arg0: *const SynValue, tag: i64, bits: i64, ptr: *const SynValue) -> i64 {
-    append_impl(ctx, root, arg0, tag, bits, ptr, None)
+    write(ctx, || append_impl(ctx, root, arg0, tag, bits, ptr, None))
 }
 
 pub(crate) extern "C" fn synsema_jit_append_owned(ctx: *mut Ctx, root: *mut SynValue, arg0: *const SynValue, tag: i64, bits: i64, ptr: *const SynValue, tmp: i64) -> i64 {
-    append_impl(ctx, root, arg0, tag, bits, ptr, Some(tmp))
+    guarded(ctx, 0, || append_impl(ctx, root, arg0, tag, bits, ptr, Some(tmp)))
 }
 
 // La procedencia se conoce al compilar. En la ruta prestada se elimina el acceso al host.
 #[inline(always)]
 fn append_impl(ctx: *mut Ctx, root: *mut SynValue, arg0: *const SynValue, tag: i64, bits: i64, ptr: *const SynValue, tmp: Option<i64>) -> i64 {
-    guarded(ctx, 0, || {
-        // SAFETY: `root` es el lugar de la variable en la VM (ver `synsema_jit_path_root`); `arg0` y
-        // `ptr`, nulos o valores vivos. Primero, con referencias compartidas: el elemento se clona y se
-        // compara la lista; después, sin ninguna otra viva, la raíz por `&mut`.
-        let (item, same) = unsafe {
-            let Some(item) = native_tier::nvalue(tag, bits, ptr.as_ref()) else { return 0 };
-            let same = std::ptr::eq(arg0, root.cast_const()) || arg0.as_ref().is_some_and(|a| native_tier::same_list(a, &*root));
-            (item, same)
-        };
-        if !same {
-            return 0;
-        }
-        if let Some(tmp) = tmp.filter(|_| !std::ptr::eq(arg0, root.cast_const())) {
-            // SAFETY: como en synsema_jit_host_home. El elemento ya tiene dueño,
-            // la identidad fue comprobada y home sólo reemplaza el registro temporal.
-            let Some(host) = (unsafe { (*ctx).host }) else { return 0 };
-            let Some(p @ Place::Reg(_)) = place_of(tmp) else { return 0 };
-            unsafe { &mut *host }.home(p, SynValue::Nothing);
-        }
-        i64::from(native_tier::append_push(unsafe { &mut *root }, item))
-    })
+    // SAFETY: `root` es el lugar de la variable en la VM (ver `synsema_jit_path_root`); `arg0` y
+    // `ptr`, nulos o valores vivos. Primero, con referencias compartidas: el elemento se clona y se
+    // compara la lista; después, sin ninguna otra viva, la raíz por `&mut`.
+    let (item, same) = unsafe {
+        let Some(item) = native_tier::nvalue(tag, bits, ptr.as_ref()) else { return 0 };
+        let same = std::ptr::eq(arg0, root.cast_const()) || arg0.as_ref().is_some_and(|a| native_tier::same_list(a, &*root));
+        (item, same)
+    };
+    if !same {
+        return 0;
+    }
+    if let Some(tmp) = tmp.filter(|_| !std::ptr::eq(arg0, root.cast_const())) {
+        // SAFETY: como en synsema_jit_host_home. El elemento ya tiene dueño,
+        // la identidad fue comprobada y home sólo reemplaza el registro temporal.
+        let Some(host) = (unsafe { (*ctx).host }) else { return 0 };
+        let Some(p @ Place::Reg(_)) = place_of(tmp) else { return 0 };
+        unsafe { &mut *host }.home(p, SynValue::Nothing);
+    }
+    i64::from(native_tier::append_push(unsafe { &mut *root }, item))
 }
 
 /// Como `write`, con el valor de un fallo aparte (un pánico da `fail`).
