@@ -83,3 +83,4 @@ perf.data*
 *.log
 
 !engine/perf/history/*.json
+!engine/perf/history/training/*.json
