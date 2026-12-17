@@ -10,6 +10,11 @@ Each says what changed, why, and what to write instead.
 
 Versions follow the release tags (`v0.6.24`, `v0.6.25`, …). Dates are the release date.
 
+## v0.6.78
+
+- On Windows, the CLI commits large mimalloc pages on demand. This reduces private memory after HTTP bursts and during training. Explicit host settings still take precedence.
+- The HTTP probe supports repeated bursts and worker counts. Allocator diagnostics distinguish freed and replaced layouts. [Measurements and trade-offs](engine/perf/RESULTS-v0.6.78.md).
+
 ## v0.6.77
 
 - The VM can evaluate `(a - b) / n` and `exp(logits - mx)` in one pass for compatible contiguous f32 arrays when the difference is consumed immediately. Both paths preserve intermediate f32 rounding. Saving the difference, inserting a timer or enabling labels keeps the separate operations.
