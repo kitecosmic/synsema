@@ -10,6 +10,12 @@ Each says what changed, why, and what to write instead.
 
 Versions follow the release tags (`v0.6.24`, `v0.6.25`, …). Dates are the release date.
 
+## v0.6.76
+
+- Native code uses a bit mask for integer floor modulo by a positive constant power of two and a shorter call for proven integer indices. JIT modules declare helper groups on demand.
+- Calls to tasks without arguments that return a literal can be inlined while preserving step accounting, cancellation and depth checks.
+- CSV parsing resolves column types once per header. [Measurements and limitations](engine/perf/RESULTS-v0.6.76.md).
+
 ## v0.6.75
 
 - The VM can keep locals in registers for spaced integer division when the divisor is definitely defined. Undefined names retain the comment hint.

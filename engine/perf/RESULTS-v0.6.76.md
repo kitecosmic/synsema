@@ -1,6 +1,22 @@
 # v0.6.76 · IR tipada · resultados locales
 
-17/12/2026, base 026a5e2. La validación del guard de instrucciones queda pendiente.
+## Cierre en desarrollo · b28e6f1
+
+17/12/2026, base 026a5e2. El [guard final](https://github.com/kitecosmic/synsema/actions/runs/50095943148)
+pasó las 123 mediciones con el ancla intacta y sin excepciones. El registro
+[0.6.76.json](history/0.6.76.json) conserva los totales. Mismo entorno que .75.
+Frente a .75 hubo 26 reducciones mayores al 0,3 % y ningún aumento superior
+a ese margen. El máximo aumento fue 0,2644 %. En JIT, a_name64 bajó 20,14 %,
+d_idx4 14,24 %, j_fusionar_many 8,10 % y s_csv 8,65 %. CSV también bajó
+8,04 % en VM y 5,16 % en referencia. Son instrucciones. El tiempo total de
+BPE subió 2,20 % en la última serie local. Ver las muestras al final.
+
+La auditoría de dependencias falló y queda en el seguimiento del motor.
+Este cierre local no implica una release. En .77 sigue la fusión de expresiones
+en gradiente y softmax. Conservar el registro de .76 hasta validar .77.
+
+## Punto de partida
+
 El CI 50045722477 de .75 terminó test y macos-desktop con éxito. Falló audit.
 
 ## Módulo entero con potencia de dos positiva constante
@@ -101,7 +117,7 @@ task low_bytes(n)
 print(json_encode(low_bytes(262144)))
 ~~~
 
-## Índices enteros en el tokenizador BPE
+## Primer candidato de índices enteros en BPE · 02ae8bc
 
 En `fusionar` y `entrenar`, la biblioteca lee `ids[i]` e `ids[i + 1]`.
 vm_native.rs conserva el operando en NIns::GetIndex de native_tier.rs.
@@ -138,8 +154,7 @@ tardó 46,499 s, de los cuales 39,344 s fueron conteo. Esa muestra aislada
 no permite comparar versiones. Revisar la VM antes de ampliar cobertura.
 
 Pasaron 35 pruebas de synsema-jit en serie (cuatro extendidas ignoradas)
-y las 16 de test_guard y test_libraries con SYNSEMA_PERF_BIN. Falta el
-guard de instrucciones de CI. Se conserva el historial hasta validarlo.
+y las 16 de test_guard y test_libraries con SYNSEMA_PERF_BIN. El guard de este candidato falló en seis filas.
 
 ### Muestras BPE en orden de ejecución
 
@@ -171,4 +186,68 @@ b,4.6654,2.65233,0.20284,1.78541,24792400,45869
 b,4.71335,2.68378,0.20641,1.7991,23612000,45869
 c,4.64043,2.63824,0.19987,1.77715,26328000,45572
 normalB-labels,46.499,39.34386,0.46297,6.25373,,
+~~~
+
+## Correcciones del guard
+
+- [02ae8bc](https://github.com/kitecosmic/synsema/actions/runs/50058346365)
+  excedió seis límites. Además, d_idx4 y j_fusionar_many retrocedieron
+  frente a .75 aun dentro del límite fijo. El adaptador llamaba al genérico.
+- [abc15d4](https://github.com/kitecosmic/synsema/actions/runs/50092047106)
+  usa tres argumentos y llama directamente a SiteIc::index. Un índice entero
+  no lleva clave de texto. La lista conserva los índices negativos y el mapa
+  vuelve a la VM. Sólo se declara el adaptador si la IR prueba un índice entero.
+  Quedaron o_eq y dos casos CSV sobre el límite.
+- [a5e57e4](https://github.com/kitecosmic/synsema/actions/runs/50093953814)
+  declara los grupos de funciones auxiliares según su uso y reutiliza sus
+  identificadores por módulo. CSV resuelve los tipos al leer la cabecera y
+  mantiene la conversión en orden de filas. Pasaron 122 de 123. a_name64
+  quedó en +0,379 % contra el ancla, con mayor costo de consolidación del
+  asignador. No se cambió el umbral.
+- b28e6f1 integra la devolución de un literal en llamadas sin argumentos
+  cuando la IR comienza con StepsCancel y Give de constante. Mantiene la
+  guarda de profundidad, comprueba la cancelación antes de sumar pasos y
+  conserva la ventana de registros. En a_name64 el código local bajó de
+  1346 a 950 bytes. Una prueba compara resultados y pasos con la referencia.
+
+## BPE tras las correcciones · b28e6f1
+
+Mismo generador y perfil. Las 20 secuencias coincidieron con el hash anterior.
+Seis pares sin diagnósticos frente a .75, tres con diagnósticos frente a
+c9c0738. Las medianas de entrenamiento fueron 5,01228 y 5,12276 s (+2,20 %).
+Los tiempos variaron de 4,128 a 5,142 s en la base y de 4,691 a 5,748 s
+en la candidata. En a5e57e4 ya se había medido +1,45 % en otra serie.
+No se acredita una mejora de tiempo total de BPE. Repetir en reposo.
+El código generado bajó de 45869 a 45765 bytes. La mediana de build_ns
+subió de 27028000 a 32984000. En ambas variantes hubo 637395 entradas
+OSR y cero salidas. Una corrida sin JIT tardó 4,924 s y otra con etiquetas
+55,652 s. La VM con etiquetas sigue pendiente.
+
+Pasaron 36 pruebas de synsema-jit (cuatro extendidas omitidas), ocho de
+CSV y 16 de test_guard y test_libraries con el binario de diagnóstico.
+normalA y normalF identifican la base y candidata sin diagnósticos.
+b y f corresponden a la base y candidata con diagnósticos.
+
+~~~csv
+variante,total_s,conteo_s,seleccion_s,fusion_s,build_ns,code_bytes
+f,5.15702,2.90561,0.22297,1.9679,49188500,45765
+b,5.04727,2.87552,0.21681,1.92222,33520900,45869
+b,5.1734,2.93688,0.2246,1.98663,24712600,45869
+f,6.28153,3.33815,0.44236,2.47292,28931400,45765
+f,6.76892,3.92107,0.30804,2.50929,32984000,45765
+b,5.11414,2.91378,0.22265,1.94391,27028000,45869
+normalF,5.74804,3.45002,0.26453,1.9749,,
+normalA,4.25403,2.50628,0.19768,1.5261,,
+normalA,4.12762,2.44013,0.18855,1.47397,,
+normalF,4.81194,2.88346,0.2153,1.686,,
+normalF,4.69105,2.79023,0.219,1.653,,
+normalA,5.04224,2.96809,0.23687,1.8061,,
+normalA,5.06876,2.96314,0.2341,1.84053,,
+normalF,5.15875,3.05043,0.24101,1.83969,,
+normalF,5.16917,3.06999,0.23858,1.83125,,
+normalA,4.98232,2.93521,0.2317,1.78832,,
+normalA,5.14227,3.03512,0.23766,1.83971,,
+normalF,5.08676,3.02542,0.23074,1.80086,,
+normalF-jitless,4.92353,2.98639,0.24363,1.66544,,
+normalF-labels,55.65245,47.3859,0.548,7.1433,,
 ~~~
