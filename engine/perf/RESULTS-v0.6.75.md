@@ -230,6 +230,31 @@ Incluir el JSON nuevo en el historial de Git. El comando rechaza totales
 incompletos y evita sobrescribir versiones ya registradas. No requiere una
 release ni cambia baseline.json o approved.json.
 
+## Inicio de .76 en una sesión nueva
+
+Partir de la punta de feat/v0675-hot-regions, que incluye el historial de .69
+a .75. Las ramas de desarrollo aún no se integraron en main. Revisar el estado
+final del CI 50045722477 (test y macos-desktop seguían en curso al cierre).
+El guard pasó y audit falló. No repetir .75 salvo un fallo nuevo del motor.
+
+Objetivo .76: usar la representación intermedia existente para demostrar una
+optimización adicional sobre una biblioteca real. Elegir una operación medida,
+seguir su tipo desde vm_native.rs y native_tier.rs hasta lower.rs, comprobar
+guardas y salida a VM y comparar resultados, tiempo, build_ns y code_bytes.
+Conservar la semántica de alias y etiquetas. Revisar primero la VM si las
+etiquetas bloquean la ruta. Evitar nuevas primitivas de lenguaje innecesarias.
+
+El guard usa el último registro numérico de history/ para el informe relativo.
+Mantener 0.6.75.json hasta validar .76. El ancla fija continúa como límite.
+Al cerrar .76 registrar su perf.json como se indica arriba. Los specs locales
+son specs/plan-de-versiones.md y specs/rendimiento-librerias.md. En .77 sigue
+fusión de expresiones, en .78 buffers y los 4 MiB privados adicionales de BPE,
+en .79 paralelismo adaptativo y en .80 validación integral.
+
+Filtrar salidas, evitar compilaciones innecesarias, CI al final y agrupar
+releases de prueba cada dos o tres versiones salvo necesidad concreta de PGO.
+Evitar solapar CI y release.
+
 ## Pendientes posteriores
 
 Repetir el perfil con etiquetas en reposo y atribuir la memoria del asignador
