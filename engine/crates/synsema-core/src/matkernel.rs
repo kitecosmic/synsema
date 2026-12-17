@@ -302,7 +302,13 @@ fn gemm<T: Elem>(a: &[T], b: &[T], m: usize, k: usize, n: usize, cap: usize, out
                 let (tile, r) = rest.split_at_col_mut(wj);
                 rest = r;
                 let fbj = fb.subcols(j0, wj);
-                s.spawn(move || T::mm(tile, fa, fbj));
+                // El llamador ya ocupa una plaza del presupuesto. Calcula el
+                // último mosaico mientras los anteriores siguen en paralelo.
+                if j0 + wj == n {
+                    T::mm(tile, fa, fbj);
+                } else {
+                    s.spawn(move || T::mm(tile, fa, fbj));
+                }
                 j0 += wj;
             }
         } else {
@@ -314,7 +320,11 @@ fn gemm<T: Elem>(a: &[T], b: &[T], m: usize, k: usize, n: usize, cap: usize, out
                 let (tile, r) = rest.split_at_row_mut(hi);
                 rest = r;
                 let fai = fa.subrows(i0, hi);
-                s.spawn(move || T::mm(tile, fai, fb));
+                if i0 + hi == m {
+                    T::mm(tile, fai, fb);
+                } else {
+                    s.spawn(move || T::mm(tile, fai, fb));
+                }
                 i0 += hi;
             }
         }
