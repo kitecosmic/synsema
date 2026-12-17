@@ -645,6 +645,15 @@ fn jitless_requested(args: &[String]) -> bool {
 }
 
 fn main() -> ExitCode {
+    // Evita comprometer páginas grandes enteras por cada clase y trabajador.
+    #[cfg(windows)]
+    {
+        unsafe extern "C" {
+            fn synsema_configure_pages();
+        }
+        // SAFETY: sin argumentos ni punteros, al inicio antes de crear hilos.
+        unsafe { synsema_configure_pages() };
+    }
     // Antes del primer print: una salida sin lector nunca es un pánico (stdio.rs).
     stdio::install_broken_pipe_guard();
     #[cfg(feature = "perf-diagnostics")]

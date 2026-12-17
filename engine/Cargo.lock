@@ -5577,6 +5577,8 @@ dependencies = [
 name = "synsema-cli"
 version = "0.1.0"
 dependencies = [
+ "cc",
+ "libmimalloc-sys",
  "mimalloc",
  "serde_json",
  "sha2 0.10.9",
