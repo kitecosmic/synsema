@@ -76,6 +76,60 @@ fn a_native_loop_writes_a_map_parameter_with_value_semantics() {
 }
 
 #[test]
+fn append_after_foreign_call_preserves_alias_and_spaced_division_allows_osr() {
+    synsema_jit::install();
+    let before = native_tier::stats();
+    let r = run_source(
+        concat!(
+            "task box_item(i)\n",
+            "    give [i]\n",
+            "task build(xs, divisor)\n",
+            "    each i in range(0, 2000)\n",
+            "        set xs to append(xs, box_item(i))\n",
+            "    give xs[1999][0] // divisor\n",
+            "let original be [[42]]\n",
+            "print(build(original, 2), length(original), original[0][0])\n",
+        ),
+        "foreign_append.syn",
+    );
+    assert!(r.success, "{:?}", r.errors);
+    assert_eq!(r.output, vec!["999 1 42"]);
+    let after = native_tier::stats();
+    assert!(after.osr > before.osr && after.foreign > before.foreign, "{before:?} → {after:?}");
+}
+
+#[test]
+fn append_keeps_a_snapshot_returned_by_the_foreign_call() {
+    synsema_jit::install();
+    let r = run_source(
+        concat!(
+            "task item(xs, i)\n",
+            "    when i == 1500\n",
+            "        give xs\n",
+            "    give [i]\n",
+            "task build()\n",
+            "    let xs be []\n",
+            "    each i in range(0, 2000)\n",
+            "        set xs to append(xs, item(xs, i))\n",
+            "    give xs\n",
+            "let result be build()\n",
+            "print(length(result), length(result[1500]), result[1500][1499][0])\n",
+        ),
+        "append_snapshot.syn",
+    );
+    assert!(r.success, "{:?}", r.errors);
+    assert_eq!(r.output, vec!["2000 1500 1499"]);
+}
+
+#[test]
+fn spaced_division_keeps_the_hint_for_unknown_names() {
+    synsema_jit::install();
+    let r = run_source("print(42 // missing_divisor)\n", "division_hint.syn");
+    assert!(!r.success);
+    assert!(r.errors.iter().any(|e| e.contains("comments in Synsema")), "{:?}", r.errors);
+}
+
+#[test]
 fn a_native_loop_appends_to_a_list_parameter_with_value_semantics() {
     synsema_jit::install();
     let before = native_tier::stats();

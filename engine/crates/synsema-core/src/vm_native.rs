@@ -863,6 +863,8 @@ pub(crate) struct LoopState {
     never: Cell<bool>,
     /// Entradas que no rindieron (salieron del cuerpo antes de `MIN_WORK` pasos).
     bad: Cell<u32>,
+    /// Vueltas hasta volver a probar tras salidas normales con poco trabajo.
+    retry: Cell<u32>,
     /// Entradas que la guarda no dejó pasar.
     misses: Cell<u32>,
     code: std::cell::OnceCell<LoopUnit>,
@@ -1417,6 +1419,15 @@ impl Interpreter {
         let NOutcome::Deopt(mut frames) = out else { unreachable!("un bucle nativo sólo sale a la VM") };
         let planned = frames.last().is_some_and(|f| f.planned);
         if !planned {
+            #[cfg(feature = "perf-diagnostics")]
+            if let Some(frame) = frames.last() {
+                // Sólo el frame raíz usa los PC del chunk del bucle.
+                if frame.func == 0 {
+                    if let Some(ins) = chunk.code.get(frame.pc as usize) {
+                        native_tier::diagnostics::unsupported("loop_deopt", ins.get());
+                    }
+                }
+            }
             native_tier::count_deopt();
             if self.steps.wrapping_sub(s0) < MIN_WORK {
                 st.bad.set(st.bad.get() + 1);
@@ -1424,6 +1435,16 @@ impl Interpreter {
                     give_up();
                 }
             }
+        } else {
+            // El calor acumulado del sitio no implica que cada invocación amortice
+            // el cruce. Espaciar sólo las entradas cortas, sin descartar el código.
+            let delay = if self.steps.wrapping_sub(s0) < MIN_WORK {
+                st.retry.get().saturating_mul(2).max(2).min(native_tier::threshold())
+            } else {
+                1
+            };
+            st.retry.set(delay);
+            st.left.set(delay);
         }
         let rest = frames.split_off(1);
         let f0 = frames.pop().expect("frame del bucle");

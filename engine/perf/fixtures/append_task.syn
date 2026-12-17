@@ -1,0 +1,13 @@
+-- Duplicar n permite detectar copias de la lista acumulada en cada vuelta.
+task item(i)
+    give [i]
+
+task build(n)
+    let xs be []
+    each i in range(0, n)
+        set xs to append(xs, item(i))
+    give xs
+
+let start be now()
+let result be build(8000)
+print(length(result), result[7999][0], now() - start)

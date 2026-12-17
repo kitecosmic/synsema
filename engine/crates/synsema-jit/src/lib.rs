@@ -94,6 +94,7 @@ fn new_jit() -> Option<Jit> {
     };
     let (s_deopt, s_index, s_prop, s_1, s_2) = (sig_of(7, false), sig_of(6, true), sig_of(3, true), sig_of(2, true), sig_of(3, true));
     let (s_w2, s_w3, s_w6, s_w9, s_w5) = (sig_of(2, true), sig_of(3, true), sig_of(6, true), sig_of(9, true), sig_of(5, true));
+    let s_append = sig_of(7, true);
     let deopt = module.declare_function("synsema_jit_deopt", Linkage::Import, &s_deopt).ok()?;
     let reads = [
         module.declare_function("synsema_jit_index", Linkage::Import, &s_index).ok()?,
@@ -111,7 +112,7 @@ fn new_jit() -> Option<Jit> {
         module.declare_function("synsema_jit_path_root", Linkage::Import, &s_w2).ok()?,
         module.declare_function("synsema_jit_path_step", Linkage::Import, &s_w6).ok()?,
         module.declare_function("synsema_jit_path_set", Linkage::Import, &s_w9).ok()?,
-        module.declare_function("synsema_jit_append", Linkage::Import, &s_w6).ok()?,
+        module.declare_function("synsema_jit_append", Linkage::Import, &s_append).ok()?,
     ];
     let host = [
         module.declare_function("synsema_jit_exec", Linkage::Import, &s_w5).ok()?,

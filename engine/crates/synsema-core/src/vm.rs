@@ -2029,7 +2029,10 @@ impl<'r, 's> Compiler<'r, 's> {
                 self.bind(end);
                 Opnd::Reg(dst)
             }
-            K::BinaryOp { operator, right, .. } if *operator == BinOp::FloorDiv && floor_div_hint(n, right) => {
+            K::BinaryOp { operator, right, .. } if *operator == BinOp::FloorDiv
+                && floor_div_hint(n, right)
+                // Un nombre resuelto con certeza nunca dispara la sugerencia de comentario.
+                && !matches!(self.target(right), Target::Slot { definite: true, .. }) => {
                 self.exec_expr(n, want)
             }
             K::BinaryOp { left, operator, right } => {
