@@ -1,0 +1,17 @@
+intent: "Measure authenticated matrix products under concurrent load"
+require serve(18770)
+
+task check_token(token)
+    when token == "local-test"
+        give {"role": "bench"}
+    give nothing
+
+serve on 18770
+    auth with check_token
+    route "GET /compute/:n" requires auth
+        let n be int(params.n)
+        when n < 1 or n > 128
+            give {"error": "range"}
+        let a be ones([384 + n, 384], dtype = "f32")
+        let b be matmul(a, ones([384, 384], dtype = "f32"))
+        give {"sum": sum(b), "rows": n}

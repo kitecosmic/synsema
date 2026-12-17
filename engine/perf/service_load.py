@@ -14,7 +14,7 @@ import time
 import psutil
 
 
-def request(conn, n, auth=True):
+def request(conn, n, auth=True, matmul=False):
     headers = {"Authorization": "Bearer local-test"} if auth else {}
     conn.request("GET", f"/compute/{n}", headers=headers)
     response = conn.getresponse()
@@ -23,18 +23,18 @@ def request(conn, n, auth=True):
         if response.status not in (401, 403):
             raise ValueError("missing auth rejection")
         return
-    if response.status != 200 or json.loads(raw) != {"rows": n, "sum": n * 512}:
+    if response.status != 200 or json.loads(raw) != {"rows": n, "sum": (384 + n) * 384 ** 2 if matmul else n * 512}:
         raise ValueError(f"invalid service response: {response.status} {raw[:100]!r}")
 
 
-def worker(port, deadline):
+def worker(port, deadline, matmul=False):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
     samples, errors = [], 0
     try:
         while time.monotonic() < deadline:
             start = time.perf_counter()
             try:
-                request(conn, 1 + len(samples) % 128)
+                request(conn, 1 + len(samples) % 128, matmul=matmul)
                 samples.append((time.perf_counter() - start) * 1000)
             except (OSError, http.client.HTTPException):
                 errors += 1
@@ -50,11 +50,11 @@ def memory(process, origin):
             "private": getattr(mem, "private", None), "cpu_s": sum(process.cpu_times()[:2])}
 
 
-def phase(process, origin, port, clients, duration):
+def phase(process, origin, port, clients, duration, matmul=False):
     start = time.monotonic()
     samples, sizes, errors = [], [], 0
     with ThreadPoolExecutor(max_workers=clients) as pool:
-        jobs = [pool.submit(worker, port, start + duration) for _ in range(clients)]
+        jobs = [pool.submit(worker, port, start + duration, matmul) for _ in range(clients)]
         while any(not job.done() for job in jobs):
             sizes.append(memory(process, origin))
             time.sleep(min(0.2, max(0.001, start + duration - time.monotonic())))
@@ -71,12 +71,13 @@ def phase(process, origin, port, clients, duration):
                 **{f"p{p}_ms": samples[math.ceil(p * len(samples) / 100) - 1] for p in (50, 95, 99)})
 
 
-def run(binary, duration, idle, labels, workers=None, bursts=1):
+def run(binary, duration, idle, labels, workers=None, bursts=1, matmul=False):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as log:
-        source = Path(__file__).parent / "fixtures/service.syn"
+        fixture = "service_matmul.syn" if matmul else "service.syn"
+        source = Path(__file__).parent / "fixtures" / fixture
         target = Path(tmp) / "service.syn"
         target.write_text(source.read_text(encoding="utf-8").replace("18770", str(port)), encoding="utf-8")
         command = [binary, "serve", "--bind", "127.0.0.1", *(["--labels"] if labels else []), target.name]
@@ -101,19 +102,19 @@ def run(binary, duration, idle, labels, workers=None, bursts=1):
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
             try:
                 request(conn, 1, False)
-                request(conn, 1)
+                request(conn, 1, matmul=matmul)
             finally:
                 conn.close()
             ready = memory(process, origin)
             phases, rests = [], []
             for _ in range(bursts):
-                phases.extend(phase(process, origin, port, count, duration) for count in (1, 4, 8))
+                phases.extend(phase(process, origin, port, count, duration, matmul) for count in (1, 4, 8))
                 rest = [memory(process, origin)]
                 for _ in range(idle):
                     time.sleep(1)
                     rest.append(memory(process, origin))
                 rests.append(rest)
-            return dict(labels=labels, ready=ready, phases=phases, idle=rests[-1],
+            return dict(labels=labels, matmul=matmul, ready=ready, phases=phases, idle=rests[-1],
                         workers=env.get("SYNSEMA_SERVE_WORKERS"), between=rests[:-1])
         finally:
             if child.poll() is None:
@@ -132,6 +133,7 @@ if __name__ == "__main__":
     ap.add_argument("--idle", type=int, default=15)
     ap.add_argument("--workers", type=int)
     ap.add_argument("--bursts", type=int, default=1)
+    ap.add_argument("--matmul", action="store_true", help="authenticate and multiply variable-height f32 matrices")
     ap.add_argument("--labels", action="store_true")
     ap.add_argument("--output", type=Path, required=True)
     args = ap.parse_args()
@@ -139,7 +141,7 @@ if __name__ == "__main__":
         ap.error("invalid duration")
     if args.bursts < 1 or (args.workers is not None and args.workers < 1):
         ap.error("workers and bursts must be positive")
-    result = run(args.bin.resolve(), args.seconds, args.idle, args.labels, args.workers, args.bursts)
+    result = run(args.bin.resolve(), args.seconds, args.idle, args.labels, args.workers, args.bursts, args.matmul)
     args.output.write_text(json.dumps(result, indent=2), encoding="utf-8")
     for row in result["phases"]:
         print(f"{row['clients']} clients {row['requests']} requests {row['errors']} errors p99={row['p99_ms']:.2f} ms")
