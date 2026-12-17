@@ -666,6 +666,9 @@ pub fn same_list(a: &SynValue, b: &SynValue) -> bool {
 }
 
 /// Ver `same_list`: la raíz es una lista.
+// Mantener la comprobación y el push dentro del adaptador nativo. Al separar
+// los casos prestado y propio, LLVM dejó de integrarlo en el caso frecuente.
+#[inline(always)]
 pub fn append_push(root: &mut SynValue, item: SynValue) -> bool {
     if !matches!(root, SynValue::List(_)) {
         return false;
