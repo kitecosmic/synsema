@@ -157,3 +157,21 @@ de 30 s con 1, 4 y 8 clientes, seguidas de 15 s de reposo. Registra latencias de
 exitosas, errores, CPU acumulada y memoria. Es una prueba de carga cerrada desde la misma máquina.
 El cliente Python puede limitar el caudal. No extrapolar la pendiente de memoria a una fuga.
 La campaña sale con error ante discrepancias de resultados, errores HTTP o contadores incoherentes.
+
+## Memoria privada y ráfagas
+
+En Windows, comparar con el mismo número de trabajadores. Cada ráfaga usa
+1, 4 y 8 clientes en secuencia sobre el mismo servidor. El JSON guarda el
+reposo entre ráfagas en `between` y el último en `idle`. Sin `--workers` se
+hereda la configuración del host.
+
+```powershell
+python engine/perf/service_load.py --bin $candidate --workers 8 --bursts 2 --seconds 5 --idle 20 --output "$env:TEMP/service.json"
+```
+
+Con `perf-diagnostics`, `requests` incluye las reasignaciones exitosas.
+En una muestra sin escrituras concurrentes, `requested_bytes` menos
+`realloc_old_bytes` y `dealloc_bytes` da `live_bytes`. Los contadores
+describen tamaños pedidos por Rust, sin redondeos ni las páginas que el
+asignador conserva. No interpretar la memoria privada comprometida como
+RSS ni sumar los picos de distintas muestras.
