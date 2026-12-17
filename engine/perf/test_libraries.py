@@ -62,6 +62,46 @@ class LibraryBenchTests(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv("SYNSEMA_PERF_BIN"), "optional diagnostic CLI")
 class DiagnosticBinaryTests(unittest.TestCase):
+    def test_fused_gradient_reads_divisor_each_time_and_preserves_aliases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "gradient.syn"
+            source.write_text("""let a be ones([2, 4], dtype = "f32")
+let b be zeros([2, 4], dtype = "f32")
+let alias be a
+let n be 1
+let total be 0.0
+while n <= 4
+    let g be (a - b) / n
+    set total to total + sum(g)
+    set n to n * 2
+print(json_encode([total, sum(alias), sum(b)]))
+""", encoding="utf-8")
+            binary = Path(os.environ["SYNSEMA_PERF_BIN"]).resolve()
+            for labels in (False, True):
+                value, row = lib.measure(binary, source, False, labels)
+                self.assertEqual(value, [14, 8, 0])
+                calls = row["diagnostics"]["regions"]["FUSED_SUB_DIV"]["calls"]
+                self.assertEqual(calls, 0 if labels else 2)
+
+    def test_gradient_falls_back_for_broadcast_and_escaping_difference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "gradient_fallback.syn"
+            source.write_text("""let a be ones([2, 4], dtype = "f32")
+let b be zeros([2, 4], dtype = "f32")
+let total be 0.0
+each i in range(0, 4)
+    when i == 2
+        set b to ones([2, 1], dtype = "f32")
+    let g be (a - b) / 2
+    let diff be a - b
+    let scaled be diff / 2
+    set total to total + sum(g) + sum(diff) + sum(scaled)
+print(total)
+""", encoding="utf-8")
+            value, row = lib.measure(Path(os.environ["SYNSEMA_PERF_BIN"]).resolve(), source, True)
+            self.assertEqual(value, 32)
+            self.assertEqual(row["diagnostics"]["regions"]["FUSED_SUB_DIV"]["calls"], 1)
+
     def test_conversion_bytes_and_regions(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "reduce.syn"

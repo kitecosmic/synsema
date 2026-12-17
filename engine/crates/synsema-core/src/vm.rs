@@ -3159,6 +3159,11 @@ impl Interpreter {
                 Ins::BinaryAny { dst, op, a, b } => (|| {
                     let a = self.opnd(&chunk, &env, base, a, at)?;
                     let b = self.opnd(&chunk, &env, base, b, at)?;
+                    if op == BinOp::Sub && matches!(a, SynValue::Array(_))
+                        && self.vm_sub_div(&chunk, &env, base, &mut pc, dst, &a, &b)
+                    {
+                        return Ok(());
+                    }
                     let v = self.exec_binary(a, op, b, &chunk.locs[chunk.loc[at] as usize])?;
                     self.put(base, dst, v);
                     Ok(())
@@ -3773,6 +3778,53 @@ impl Interpreter {
     // Los brazos pesados y poco frecuentes del bucle, fuera de línea (como F1.10 con `exec_node`):
     // así el despacho de las instrucciones calientes queda chico y el compilador no lo reacomoda
     // cada vez que cambia uno de estos.
+
+    /// Una resta consumida por la división, con a lo sumo una lectura de
+    /// variable para el divisor. No se salta ningún Steps ni CheckCancel.
+    /// Si falta la variable o la forma no coincide se ejecutan las dos
+    /// operaciones originales, con sus ubicaciones y prioridad de errores.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn vm_sub_div(
+        &mut self, chunk: &Chunk, env: &Rc<RefCell<Environment>>, base: usize,
+        pc: &mut usize, dst: Reg, a: &SynValue, b: &SynValue,
+    ) -> bool {
+        if dst == DISCARD || !matches!(b, SynValue::Array(_)) {
+            return false;
+        }
+        let Some(next) = chunk.code.get(*pc).map(Cell::get) else { return false };
+        let load = match next {
+            Ins::LoadGlobal { dst, name, ic } | Ins::LoadName { dst, name, ic } => Some((dst, name, ic)),
+            _ => None,
+        };
+        let div_pc = *pc + usize::from(load.is_some());
+        let Some(Ins::BinaryAny { dst: out, op: BinOp::Div, a: Opnd::Reg(r), b: divisor }) = chunk.code.get(div_pc).map(Cell::get) else {
+            return false;
+        };
+        if r != dst {
+            return false;
+        }
+        let n = match load {
+            Some((tmp, name, ic)) if tmp != dst && divisor == Opnd::Reg(tmp) => {
+                let Some(SynValue::Number(Number::Int(n))) = self.load_free(chunk, env, name, ic) else { return false };
+                n
+            }
+            None if matches!(divisor, Opnd::Const(_) | Opnd::Local(_) | Opnd::RLocal(_) | Opnd::Copy(_))
+                && divisor != Opnd::Copy(dst) => {
+                let Some(n) = self.peek_int(chunk, env, base, divisor) else { return false };
+                n
+            }
+            _ => return false,
+        };
+        let Some(result) = crate::arrays::sub_div_f32(a, b, n) else { return false };
+        self.put(base, dst, SynValue::Nothing);
+        if let Some((tmp, ..)) = load {
+            self.put(base, tmp, SynValue::Nothing);
+        }
+        self.put(base, out, result);
+        *pc = div_pc + 1;
+        true
+    }
 
     /// Un operador binario por el camino genérico (el de `BinaryAny`), fuera del despacho: lo usan
     /// la adaptación, las guardas que fallan y el desborde.

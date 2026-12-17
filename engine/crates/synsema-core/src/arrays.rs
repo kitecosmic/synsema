@@ -766,6 +766,24 @@ pub fn array_binop(left: &SynValue, right: &SynValue, op: &str) -> Option<Result
     Some(res)
 }
 
+/// (a - b) / n con el mismo redondeo intermedio que dos binop_f32.
+/// Quedan en la ruta general las vistas, la promoción y el broadcasting.
+pub(crate) fn sub_div_f32(a: &SynValue, b: &SynValue, n: i64) -> Option<SynValue> {
+    let (SynValue::Array(a), SynValue::Array(b)) = (a, b) else { return None };
+    let (NdArray::F32(a), NdArray::F32(b)) = (&**a, &**b) else { return None };
+    if n <= 0 || a.shape() != b.shape() || !a.is_standard_layout() || !b.is_standard_layout() {
+        return None;
+    }
+    #[cfg(feature = "perf-diagnostics")]
+    let _region = crate::native_tier::diagnostics::FUSED_SUB_DIV.enter();
+    let divisor = (n as f64 as f32) as f64;
+    let result = ndarray::Zip::from(a).and(b).map_collect(|&x, &y| {
+        let difference = (x as f64 - y as f64) as f32;
+        (difference as f64 / divisor) as f32
+    });
+    Some(syn_array32(result))
+}
+
 /// Dos arrays `f64` con broadcasting.
 fn binop_arrays_f64(a: &ArrayD<f64>, b: &ArrayD<f64>, op: &str) -> Result<SynValue, Control> {
     match broadcast_shape(a.shape(), b.shape()) {
@@ -2495,6 +2513,28 @@ fn in_use() -> Control {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sub_div_preserves_the_intermediate_f32_rounding() {
+        use super::*;
+        let input = |values: Vec<f32>| syn_array32(ndarray::Array1::from(values).into_dyn());
+        let a = input(vec![1.0, -0.0, f32::MAX, f32::MIN_POSITIVE, f32::INFINITY]);
+        let b = input(vec![2.0_f32.powi(-25), 0.0, -f32::MAX, f32::from_bits(1), 1.0]);
+        for n in [3, 256, 16_777_217] {
+            let Some(Ok(tmp)) = array_binop(&a, &b, "-") else { panic!("subtraction failed") };
+            let Some(Ok(expected)) = array_binop(&tmp, &syn_int(n), "/") else { panic!("division failed") };
+            let actual = sub_div_f32(&a, &b, n).unwrap();
+            let bits = |v: &SynValue| {
+                let SynValue::Array(x) = v else { panic!() };
+                let NdArray::F32(x) = &**x else { panic!() };
+                x.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            };
+            assert_eq!(bits(&actual), bits(&expected));
+        }
+        assert!(sub_div_f32(&a, &b, 0).is_none());
+        assert!(sub_div_f32(&a, &input(vec![1.0]), 2).is_none());
+        assert!(sub_div_f32(&a, &syn_int(1), 2).is_none());
+    }
+
     /// El único `unsafe` de este archivo (`get_mut_with_owners` en `set_index`) con los casos que lo
     /// cuidan: escritura en el lugar, un alias que tiene que copiarse, el alias tomado en el índice
     /// (`in_use`), una fila y la religadura en el índice; con y sin `--labels`. Pensado para Miri
