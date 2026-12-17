@@ -1435,9 +1435,10 @@ impl Interpreter {
                     give_up();
                 }
             }
-        } else {
-            // El calor acumulado del sitio no implica que cada invocación amortice
-            // el cruce. Espaciar sólo las entradas cortas, sin descartar el código.
+        } else if n == 0 {
+            // Sólo los bucles sin ventana de iteración (while) estiman el trabajo
+            // con la salida anterior. En each el iterador y sus límites se renuevan
+            // en cada entrada. Una cola corta no predice la próxima invocación.
             let delay = if self.steps.wrapping_sub(s0) < MIN_WORK {
                 st.retry.get().saturating_mul(2).max(2).min(native_tier::threshold())
             } else {
