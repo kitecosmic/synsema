@@ -10,6 +10,11 @@ Each says what changed, why, and what to write instead.
 
 Versions follow the release tags (`v0.6.24`, `v0.6.25`, …). Dates are the release date.
 
+## v0.6.77
+
+- The VM can evaluate `(a - b) / n` and `exp(logits - mx)` in one pass for compatible contiguous f32 arrays when the difference is consumed immediately. Both paths preserve intermediate f32 rounding. Saving the difference, inserting a timer or enabling labels keeps the separate operations.
+- The training benchmark accepts `--inline-softmax` to time centering and exponentiation together. [Results and per-run measurements](engine/perf/RESULTS-v0.6.77.md).
+
 ## v0.6.76
 
 - Native code uses a bit mask for integer floor modulo by a positive constant power of two and a shorter call for proven integer indices. JIT modules declare helper groups on demand.

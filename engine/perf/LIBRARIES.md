@@ -3,6 +3,11 @@
 Herramientas internas, sin cambios en la sintaxis ni en la salida del CLI normal.
 Ejecutar desde la raíz con Python 3.12, regex y psutil. La prueba rápida no necesita Cargo.
 
+En entrenamiento, `--inline-softmax` mide `exp(logits - mx)` dentro de un
+solo intervalo `center_exp` en ambos binarios. Se genera una copia temporal.
+Sin la opción se conservan los dos intervalos originales `centrar` y `exp`.
+Usar `--check-matrices` para comparar los 24 hashes antes de medir tiempos.
+
 ```powershell
 python -m unittest discover -s engine/perf
 $base = (Get-Command synsema).Source
