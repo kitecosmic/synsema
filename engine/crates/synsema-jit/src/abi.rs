@@ -350,7 +350,17 @@ pub(crate) extern "C" fn synsema_jit_path_set(
 
 /// F4.8d: `AppendInPlace`: si `arg0` es la lista de la raíz (el lugar de la variable), agrega el
 /// elemento en ella; 1 si lo hizo.
-pub(crate) extern "C" fn synsema_jit_append(ctx: *mut Ctx, root: *mut SynValue, arg0: *const SynValue, tag: i64, bits: i64, ptr: *const SynValue, tmp: i64) -> i64 {
+pub(crate) extern "C" fn synsema_jit_append(ctx: *mut Ctx, root: *mut SynValue, arg0: *const SynValue, tag: i64, bits: i64, ptr: *const SynValue) -> i64 {
+    append_impl(ctx, root, arg0, tag, bits, ptr, None)
+}
+
+pub(crate) extern "C" fn synsema_jit_append_owned(ctx: *mut Ctx, root: *mut SynValue, arg0: *const SynValue, tag: i64, bits: i64, ptr: *const SynValue, tmp: i64) -> i64 {
+    append_impl(ctx, root, arg0, tag, bits, ptr, Some(tmp))
+}
+
+// La procedencia se conoce al compilar. En la ruta prestada se elimina el acceso al host.
+#[inline(always)]
+fn append_impl(ctx: *mut Ctx, root: *mut SynValue, arg0: *const SynValue, tag: i64, bits: i64, ptr: *const SynValue, tmp: Option<i64>) -> i64 {
     guarded(ctx, 0, || {
         // SAFETY: `root` es el lugar de la variable en la VM (ver `synsema_jit_path_root`); `arg0` y
         // `ptr`, nulos o valores vivos. Primero, con referencias compartidas: el elemento se clona y se
@@ -363,7 +373,7 @@ pub(crate) extern "C" fn synsema_jit_append(ctx: *mut Ctx, root: *mut SynValue, 
         if !same {
             return 0;
         }
-        if tmp != -1 && !std::ptr::eq(arg0, root.cast_const()) {
+        if let Some(tmp) = tmp.filter(|_| !std::ptr::eq(arg0, root.cast_const())) {
             // SAFETY: como en synsema_jit_host_home. El elemento ya tiene dueño,
             // la identidad fue comprobada y home sólo reemplaza el registro temporal.
             let Some(host) = (unsafe { (*ctx).host }) else { return 0 };

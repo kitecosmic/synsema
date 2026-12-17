@@ -34,8 +34,8 @@ struct Jit {
     /// F4.7b: las lecturas de valores con caja (`index`, `prop`, `list_body`, `list_elem`, `truthy`,
     /// y `length` de F4.7c).
     reads: [FuncId; 8],
-    /// F4.8d: las escrituras (`home`, `home_local`, `path_root`, `path_step`, `path_set`, `append`).
-    writes: [FuncId; 6],
+    /// F4.8d: las escrituras (`home`, `home_local`, `path_root`, `path_step`, `path_set`, `append`, `append_owned`).
+    writes: [FuncId; 7],
     /// F4.8d2: el host (`exec`, `host_home`).
     host: [FuncId; 2],
     bytes: usize,
@@ -77,6 +77,7 @@ fn new_jit() -> Option<Jit> {
     jb.symbol("synsema_jit_path_root", abi::synsema_jit_path_root as *const u8);
     jb.symbol("synsema_jit_path_step", abi::synsema_jit_path_step as *const u8);
     jb.symbol("synsema_jit_path_set", abi::synsema_jit_path_set as *const u8);
+    jb.symbol("synsema_jit_append_owned", abi::synsema_jit_append_owned as *const u8);
     jb.symbol("synsema_jit_append", abi::synsema_jit_append as *const u8);
     jb.symbol("synsema_jit_exec", abi::synsema_jit_exec as *const u8);
     jb.symbol("synsema_jit_host_home", abi::synsema_jit_host_home as *const u8);
@@ -112,7 +113,8 @@ fn new_jit() -> Option<Jit> {
         module.declare_function("synsema_jit_path_root", Linkage::Import, &s_w2).ok()?,
         module.declare_function("synsema_jit_path_step", Linkage::Import, &s_w6).ok()?,
         module.declare_function("synsema_jit_path_set", Linkage::Import, &s_w9).ok()?,
-        module.declare_function("synsema_jit_append", Linkage::Import, &s_append).ok()?,
+        module.declare_function("synsema_jit_append", Linkage::Import, &s_w6).ok()?,
+        module.declare_function("synsema_jit_append_owned", Linkage::Import, &s_append).ok()?,
     ];
     let host = [
         module.declare_function("synsema_jit_exec", Linkage::Import, &s_w5).ok()?,
@@ -167,7 +169,7 @@ fn compile_in(jit: &mut Jit, unit: &NUnit) -> Option<abi::Compiled> {
         });
         let writes = lower::has_writes(unit, i).then(|| {
             let w = jit.writes.map(|id| m.declare_func_in_func(id, &mut ctx.func));
-            lower::Writes { home: w[0], home_local: w[1], path_root: w[2], path_step: w[3], path_set: w[4], append: w[5] }
+            lower::Writes { home: w[0], home_local: w[1], path_root: w[2], path_step: w[3], path_set: w[4], append: w[5], append_owned: w[6] }
         });
         let host = lower::has_foreign(unit, i).then(|| {
             let x = jit.host.map(|id| m.declare_func_in_func(id, &mut ctx.func));

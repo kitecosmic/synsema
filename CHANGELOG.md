@@ -8,6 +8,13 @@ Each says what changed, why, and what to write instead.
 
 Versions follow the release tags (`v0.6.24`, `v0.6.25`, …). Dates are the release date.
 
+## v0.6.75
+
+- The VM can keep locals in registers for spaced integer division when the divisor is definitely defined. Undefined names retain the comment hint.
+- Native loops skip exhausted ranges and throttle repeated short exits from while loops. Native append releases owned argument temporaries before checking whether the list must be copied. Borrowed arguments take a separate compiled path.
+- Native calls reuse argument storage. Performance diagnostics report generated code size and live allocation bytes.
+- The instruction guard now also reports changes from the last recorded development version. The fixed budget and per-row approvals are unchanged.
+
 ## v0.6.74
 
 - Keep compact lists in their original storage during indexed reads, same-type writes, get, count, count_missing, contains and slice. Homogeneous boolean results from append and apply use one byte per element. A mixed write converts the list to general values.

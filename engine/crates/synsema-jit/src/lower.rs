@@ -110,6 +110,7 @@ pub(crate) struct Writes {
     pub path_set: ir::FuncRef,
     /// `(ctx, raíz, primer argumento, tag, bits, ptr) -> 0/1`: `AppendInPlace`.
     pub append: ir::FuncRef,
+    pub append_owned: ir::FuncRef,
 }
 
 
@@ -155,7 +156,7 @@ impl Helpers {
                 return Some((&[1, 4], true));
             } else if f == w.path_set {
                 return Some((&[1, 4, 8], false));
-            } else if f == w.append {
+            } else if f == w.append || f == w.append_owned {
                 return Some((&[1, 2, 5], false));
             }
         }
@@ -3283,8 +3284,12 @@ pub(crate) fn build(
                 // Una llamada ajena al evaluar el elemento puede haber materializado
                 // el primer argumento en su registro. Sólo ese temporal es consumible.
                 let owned = h.host.is_some() && plan.prov[pc].as_ref().is_some_and(|p| p[args as usize] == Some(args as usize));
-                let tmp = b.ins().iconst(I64, if owned { place_code(Place::Reg(args)) } else { -1 });
-                let r = b.ins().call(h.writes?.append, &[ctx, rp, ap, it, ib, ip, tmp]);
+                let r = if owned {
+                    let tmp = b.ins().iconst(I64, place_code(Place::Reg(args)));
+                    b.ins().call(h.writes?.append_owned, &[ctx, rp, ap, it, ib, ip, tmp])
+                } else {
+                    b.ins().call(h.writes?.append, &[ctx, rp, ap, it, ib, ip])
+                };
                 let r = b.inst_results(r)[0];
                 let bad = b.ins().icmp_imm_s(IntCC::Equal, r, 0);
                 exit_if(&mut b, bad, ex);

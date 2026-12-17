@@ -81,3 +81,5 @@ perf.data*
 *.profdata
 *.exe
 *.log
+
+!engine/perf/history/*.json

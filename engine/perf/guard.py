@@ -33,6 +33,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROGS = os.path.join(HERE, "progs")
@@ -151,6 +152,46 @@ def limit_for(key, anchor_total, budget, approved):
     return exception["accepted_total"], 100 * (exception["accepted_total"] - anchor_total) / anchor_total
 
 
+HISTORY = Path(HERE) / "history"
+
+
+def record_version(version, run, artifact):
+    """Registrar una versión terminada a partir del perf.json de CI, sin cambiar el ancla."""
+    if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version) or run <= 0:
+        raise SystemExit("Se requieren una versión X.Y.Z y el número de ejecución de CI")
+    data = json.loads(Path(artifact).read_bytes())
+    totals = {key: row["total"] for key, row in data["programs"].items()}
+    if set(totals) != set(json.loads(Path(BASELINE).read_bytes())["programs"]) or any(
+            type(n) is not int or n <= 0 for n in totals.values()):
+        raise SystemExit("Artefacto incompleto o totales inválidos")
+    snapshot = dict(meta=data["meta"], run=run, totals=totals)
+    HISTORY.mkdir(exist_ok=True)
+    with (HISTORY / (version + ".json")).open("x", encoding="utf-8", newline="\n") as f:
+        json.dump(snapshot, f, indent=1, sort_keys=True)
+        f.write("\n")
+
+
+def compare_previous(results, meta, budget):
+    """Las alertas entre versiones informan sin modificar el límite acumulado."""
+    files = [p for p in HISTORY.glob("*.json") if re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", p.stem)]
+    if not files:
+        return {}
+    path = max(files, key=lambda p: tuple(map(int, p.stem.split("."))))
+    prev = json.loads(path.read_bytes())
+    changed = [k for k in ("runner", "rustc", "valgrind") if meta.get(k) != prev["meta"].get(k)]
+    if changed:
+        print("Entorno distinto frente a", path.stem, ", ".join(changed))
+    old = prev["totals"]
+    delta = {k: 100 * (r["total"] - old[k]) / old[k] for k, r in results.items() if k in old}
+    slower = sorted((k for k in delta if delta[k] > budget), key=delta.get, reverse=True)
+    faster = sum(d < -budget for d in delta.values())
+    print(f"Frente a {path.stem} (informativo, ±{budget:g} %): {len(delta)} comparables, "
+          f"{faster} mejoras, {len(slower)} aumentos, {len(results.keys() - old.keys())} sin par.")
+    for k in slower:
+        print(f"  {k} {delta[k]:+.3f}% ({old[k]} -> {results[k]['total']})")
+    return dict(version=path.stem, run=prev["run"], environment_changes=changed, delta_pct=delta)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin")
@@ -158,7 +199,13 @@ def main():
     ap.add_argument("--only", default="")
     ap.add_argument("--budget", type=float, default=None, help="por ciento sobre el ancla (por defecto, el del ancla)")
     ap.add_argument("--out", help="escribe las mediciones en este JSON (artefacto del CI)")
+    ap.add_argument("--record-version", nargs=3, metavar=("VERSION", "RUN", "PERF_JSON"),
+                    help="guarda los totales al cerrar una versión de desarrollo")
     a = ap.parse_args()
+    if a.record_version:
+        version, run, path = a.record_version
+        record_version(version, int(run), path)
+        return 0
     if a.bless_from:
         with open(a.bless_from, encoding="utf-8") as f:
             measured = json.load(f)
@@ -212,9 +259,11 @@ def main():
             if total > limit_total:
                 over.append((key, pct, b, per_fn))
 
+    meta = env_meta()
+    previous = compare_previous(results, meta, budget)
     if a.out:
         with open(a.out, "w", encoding="utf-8") as f:
-            json.dump({"meta": env_meta(), "programs": results}, f, indent=1, sort_keys=True)
+            json.dump({"meta": meta, "programs": results, "previous": previous}, f, indent=1, sort_keys=True)
 
     for key, pct, b, per_fn in over:
         print(f"\n== {key}: {pct:+.3f}% sobre el ancla ({fmt(b['total'])} -> {fmt(sum(per_fn.values()))})")

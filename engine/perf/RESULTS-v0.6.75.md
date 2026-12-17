@@ -1,4 +1,4 @@
-# v0.6.75 · Regiones calientes del JIT (en desarrollo)
+# v0.6.75 · Regiones calientes del JIT
 
 ## Propiedad de los temporales
 
@@ -138,42 +138,53 @@ a .74, el candidato completo pasó de 4,140 a 3,908 s en entrenamiento, de
 de fusiones coincidieron. El pico privado pasó de 48,24 a 52,26 MiB.
 El control incluye todos los cambios de .75. Falta el guard de la reutilización.
 
-## Registro de la primera entrega y referencias para continuar
+## Comparación entre versiones de desarrollo
 
-Rama `feat/v0675-hot-regions`, motor `c3f88b3`, base .74 `dbcbdc3`
-(motor `4d3278e`). Candidato experimental sin etiqueta ni cambio de versión.
-Pasaron las 21 pruebas de `synsema-jit --test native -- --test-threads=1`.
-No dar por aprobados el CI completo, perf guard ni los binarios PGO de .75.
+Los artefactos de CI de .69 a .74 están resumidos en history/ con el run,
+commit, entorno y total de instrucciones por fila. Para .75 se usó a151e28
+antes de la separación de las rutas de append. Cada transición comprende
+123 mediciones con la misma imagen, Rust y Valgrind. Este corpus no cubre
+todas las operaciones de las bibliotecas.
 
-1. Revisar `gh run list --branch feat/v0675-hot-regions --limit 5` y los trabajos fallidos.
-   Descargar y verificar el artefacto Windows de release.yml. La referencia PGO .74
-   es el run 49935948394 y la de .73 es 49915219342. Hay copias en
-   `%TEMP%/syn-pgo-74/<run>/synsema-windows-x86_64.exe`. Los datos locales
-   `specs/pgo-*74.json` corresponden a .73 frente a .74. No mezclar perfiles.
-2. Repetir BPE alternando PGO de .74 y .75, con VM y JIT, con y sin etiquetas.
-   Comprobar fusiones completas, memoria privada, RSS, costo de compilar y bytes
-   de código. Repetir append_task. Revisar stdout bajo dominios de paquetes.
-3. Aislar la fusión. El piloto de 10000 caracteres y vocabulario 320 pasó de
-   30025 entradas a 876 al eliminar la fase de fusión en una copia temporal.
-   Es una pista, cambia el trabajo de las rondas siguientes. Medir por sitio
-   el costo de LoopHost::exec, vm_exec_one y la materialización de argumentos.
-   La tarea fusionar contiene MakeList. Distinguir rechazos estáticos de las
-   salidas reales (loop_deopt). Revisar la rentabilidad de regiones con llamadas
-   externas antes de ampliar cobertura. Mantener la carga original como control.
-4. Revisar vm.rs (floor_div_hint), vm_native.rs (LoopState y vm_loop_hot),
-   lower.rs (procedencia y AppendPush), abi.rs y lib.rs (contrato del temporal).
-   Probar cambio de raíz durante la llamada, fallos y reanudación sin repetir
-   efectos, alternancia de bucles cortos y largos y alias. Mantener la ruta
-   genérica. Sin excepciones al guard ni cambios específicos para BPE.
-5. Sólo al cerrar, actualizar DEV_VERSION, CHANGELOG y plan. El plan local está
-   en specs/plan-de-versiones.md y el diseño en specs/rendimiento-librerias.md.
-   Siguen .76 IR tipada, .77 fusión de expresiones, .78 vida útil de buffers,
-   .79 paralelismo adaptativo y .80 validación integral. MySQL y auditoría de
-   dependencias al final. Evitar nuevas funciones si basta una task o librería.
+| Salto | Reducciones mayores al 0,3 % | Aumentos mayores al 0,3 % |
+|---|---:|---:|
+| .69 a .70 | 0 | 0 |
+| .70 a .71 | 0 | 0 |
+| .71 a .72 | 0 | 0 |
+| .72 a .73 | 13 | 0 |
+| .73 a .74 | 52 | 3 |
+| .74 a .75 (a151e28) | 2 | 1 |
 
-Recursos locales opcionales en %TEMP% (pueden desaparecer). syn0674-normal.exe
-y engine/target/release/synsema.exe son el par GNU normal. syn0675-diag-before.exe,
-syn0675-first.exe y syn0675-second.exe son base, primera corrección y reentrada
-progresiva con perf-diagnostics. specs/bpe75diag.json y specs/bpe75after.json
-son base y primera corrección instrumentadas. Compilar sólo cuando haga falta,
-sin duplicar target. Filtrar las salidas y dejar logs en %TEMP%.
+Se revisaron también las pérdidas acumuladas frente al mejor total anterior.
+Aparecieron las mismas cuatro filas. Las tres de .74 (j_map_get +1,407 %,
+j_map_key_int +0,804 %, s_words +0,340 %, todas con JIT) ya se documentaron
+en RESULTS-v0.6.74.md. El perfil atribuye parte del aumento a synsema_jit_get.
+Se conserva el diseño de listas compactas por sus resultados de memoria,
+sin atribuirle causalidad exclusiva ni aprobar excepciones al ancla.
+
+j_fusionar_many con JIT pasó de 205308012 a 207319116 instrucciones.
+El perfil registró 797602 instrucciones adicionales en synsema_jit_append
+y 1196274 en código sin símbolo. Antes se pasaba la ubicación de un temporal
+incluso al trabajar sobre valores prestados. La decisión ahora se toma
+al generar código y sólo se pasa ese argumento si el host posee el temporal.
+
+El CI sigue bloqueando por el ancla fija. El resumen adicional muestra
+aumentos sobre el mismo porcentaje frente al último registro y señala cambios
+de entorno. El campo previous.delta_pct de perf.json conserva también las
+mejoras y los cambios pequeños. Al cerrar cada versión, tras validar el
+artefacto del commit correspondiente, ejecutar desde la raíz:
+
+```text
+python engine/perf/guard.py --record-version X.Y.Z RUN_ID ruta/perf.json
+```
+
+Incluir el JSON nuevo en el historial de Git. El comando rechaza totales
+incompletos y evita sobrescribir versiones ya registradas. No requiere una
+release ni cambia baseline.json o approved.json.
+
+## Pendientes posteriores
+
+Repetir el perfil con etiquetas en reposo y atribuir la memoria del asignador
+por fase. Conservar el seguimiento de los tres costos de .74. La auditoría y
+MySQL se revisarán al final del trabajo del motor. Las versiones .76 a .80
+siguen el plan local de specs/plan-de-versiones.md.
