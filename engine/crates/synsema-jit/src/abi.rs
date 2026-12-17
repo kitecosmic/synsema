@@ -150,10 +150,17 @@ pub(crate) extern "C" fn synsema_jit_index(ctx: *mut Ctx, obj: *const SynValue, 
     })
 }
 
-/// El tipo del índice ya se probó en la IR. Conservamos el sitio y la misma
-/// salida por MISS para cualquier colección que no admita la lectura.
-pub(crate) extern "C" fn synsema_jit_index_int(ctx: *mut Ctx, obj: *const SynValue, bits: i64, site: i64) -> i64 {
-    synsema_jit_index(ctx, obj, TAG_INT, bits, std::ptr::null(), site)
+/// Los sitios con clave de texto constante llevan idx=None en la IR. Con
+/// índice entero sólo la lista admite esta lectura rápida. Un mapa vuelve
+/// a la VM igual que en SiteIc::index con clave y puntero ausentes.
+pub(crate) extern "C" fn synsema_jit_index_int(ctx: *mut Ctx, obj: *const SynValue, bits: i64) -> i64 {
+    read(ctx, |_| {
+        // SAFETY: como en synsema_jit_index, check_pointers valida obj.
+        match unsafe { obj.as_ref() } {
+            Some(o) => SiteIc::index(o, TAG_INT, bits, None, || None),
+            None => NPeek::MISS,
+        }
+    })
 }
 
 /// `m.k` (`GetProp`).
