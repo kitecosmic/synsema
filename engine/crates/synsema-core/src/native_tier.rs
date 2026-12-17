@@ -972,6 +972,13 @@ pub mod diagnostics {
     static REJECTED: AtomicU64 = AtomicU64::new(0);
     static BACKEND: AtomicU64 = AtomicU64::new(0);
     static MISSES: AtomicU64 = AtomicU64::new(0);
+    static CODE_BYTES: AtomicU64 = AtomicU64::new(0);
+
+    /// Tamaño emitido por el backend para unidades finalizadas, sin páginas ni metadatos.
+    pub fn record_code_bytes(bytes: usize) {
+        CODE_BYTES.fetch_add(bytes as u64, Relaxed);
+    }
+
     static BUILD_NS: AtomicU64 = AtomicU64::new(0);
 
     pub(crate) fn attempt(start: Instant, is_loop: bool, accepted: bool) {
@@ -1007,7 +1014,7 @@ pub mod diagnostics {
         record_site(format!("backend.{stage}"));
     }
 
-    fn record_site(key: String) {
+    pub(crate) fn record_site(key: String) {
         if let Ok(mut sites) = SITES.lock() {
             *sites.entry(key).or_default() += 1;
         }
@@ -1024,7 +1031,7 @@ pub mod diagnostics {
             ("osr", s.osr), ("foreign", s.foreign), ("task_attempts", TASKS.load(Relaxed)),
             ("loop_attempts", LOOPS.load(Relaxed)), ("rejected", REJECTED.load(Relaxed)),
             ("backend_rejected", BACKEND.load(Relaxed)), ("osr_guard_misses", MISSES.load(Relaxed)),
-            ("build_ns", BUILD_NS.load(Relaxed)),
+            ("build_ns", BUILD_NS.load(Relaxed)), ("code_bytes", CODE_BYTES.load(Relaxed)),
         ].into_iter().collect()
     }
 }

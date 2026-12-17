@@ -192,8 +192,11 @@ fn compile_in(jit: &mut Jit, unit: &NUnit) -> Option<abi::Compiled> {
         return rejected("entry_check");
     }
     m.define_function(entry, &mut ctx).ok()?;
+    bytes += ctx.compiled_code().map_or(0, |c| c.code_info().total_size as usize);
     m.finalize_definitions().ok()?;
     jit.bytes += bytes;
+    #[cfg(feature = "perf-diagnostics")]
+    native_tier::diagnostics::record_code_bytes(bytes);
     let inputs = std::mem::take(&mut plans[0].inputs);
     let homes = std::mem::take(&mut plans[0].homes);
     let exec_sites = std::mem::take(&mut plans[0].exec_sites);

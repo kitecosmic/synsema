@@ -48,7 +48,49 @@ La diferencia total de 1,5 % no demuestra una aceleración estable de BPE. Queda
 aislar el costo de las llamadas a la VM en fusión y el aumento de memoria privada,
 medir el código generado y validar el guard antes de cerrar la versión.
 
-## Retomar el 17/12 cerca de las 02:00 de Argentina
+## Revisión del 17/12
+
+El [primer CI](https://github.com/kitecosmic/synsema/actions/runs/49962336240)
+detectó tres regresiones de instrucciones respecto del ancla. La espera progresiva
+aplicada a todos los bucles postergaba la siguiente entrada aunque un nuevo iterador
+tuviera trabajo suficiente. En `a608248` se limitó a los bucles sin ventana de
+iteración. El [perf guard](https://github.com/kitecosmic/synsema/actions/runs/50033763995)
+pasó sin tocar el ancla ni las excepciones.
+
+| Caso del primer guard | Exceso frente al ancla | Con a608248 |
+|---|---:|---|
+| j_task_enter | 49,400 % | Dentro del límite |
+| s_matrix_list | 81,305 % | Dentro del límite |
+| s_nbody_chico | 25,485 % | Dentro del límite |
+
+Windows PGO, runs 49935948394 (.74) y 49962276279 (candidato anterior al
+ajuste de each), tres pares alternados, corpus de 100000 caracteres y 512 tokens.
+Medianas de entrenamiento 2,890 y 2,918 s. Fusión 1,140 y 1,202 s. Memoria
+privada muestreada 48,00 y 51,97 MiB. Sin JIT, una pasada dio 41,45 y 41,43
+MiB. Con etiquetas, una pasada por versión concurrente con la compilación local
+dio 41,0 y 45,5 s. Repetir en reposo antes de comparar versiones. El costo
+absoluto con etiquetas merece una investigación en la VM.
+
+En el perfil GNU sin diagnósticos, tres pares alternados con a608248 dieron
+5,023 s en .74 y 4,766 s en .75. La fusión quedó en 1,699 y 1,693 s y la memoria
+en 48,21 y 52,23 MiB. Las fusiones coincidieron. Con diagnósticos se midieron
+749546 entradas y cero salidas inesperadas. Las ocho unidades generaron 45867
+bytes incluyendo los adaptadores de entrada. El contador suma tamaños de código
+finalizado. No mide páginas reservadas ni memoria temporal del compilador.
+El aumento de memoria privada requiere atribución adicional.
+
+### Rangos agotados
+
+Antes de compilar o entrar a un bucle de rango, se comprueba si su siguiente
+entero existe y está dentro del límite. La VM conserva el manejo del fin del
+iterador. En dos pares instrumentados la cuenta pasó de 749546 a 637395
+entradas. Se evitaron 112151 cruces sin trabajo, con cero salidas inesperadas,
+las mismas fusiones y 45867 bytes de código. Las medianas fueron 5,300 y 5,241 s.
+No hay evidencia suficiente para afirmar una mejora estable en tiempo.
+Pasaron las 22 pruebas nativas. Repetir el guard y medir el candidato final sin
+instrumentación. La auditoría sigue separada del trabajo de motor.
+
+## Registro de la primera entrega y referencias para continuar
 
 Rama `feat/v0675-hot-regions`, motor `c3f88b3`, base .74 `dbcbdc3`
 (motor `4d3278e`). Candidato experimental sin etiqueta ni cambio de versión.

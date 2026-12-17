@@ -130,6 +130,30 @@ fn spaced_division_keeps_the_hint_for_unknown_names() {
 }
 
 #[test]
+fn exhausted_ranges_do_not_disable_later_long_invocations() {
+    synsema_jit::install();
+    let before = native_tier::stats();
+    let r = run_source(
+        concat!(
+            "task walk(lo, hi, step)\n",
+            "    let count be 0\n",
+            "    each i in range(lo, hi, step)\n",
+            "        set count to count + 1\n",
+            "    give [count]\n",
+            "let total be 0\n",
+            "each k in range(0, 1200)\n",
+            "    set total to total + walk(0, 1, 1)[0] + walk(1, 0, -1)[0]\n",
+            "print(total, walk(0, 0, 1)[0], walk(5000, 0, -2)[0], walk(0, 5000, 2)[0])\n",
+            "print(walk(9223372036854775806, 9223372036854775807, 2)[0])\n",
+        ),
+        "range_tail.syn",
+    );
+    assert!(r.success, "{:?}", r.errors);
+    assert_eq!(r.output, vec!["2400 0 2500 2500", "1"]);
+    assert!(native_tier::stats().osr > before.osr);
+}
+
+#[test]
 fn a_native_loop_appends_to_a_list_parameter_with_value_semantics() {
     synsema_jit::install();
     let before = native_tier::stats();

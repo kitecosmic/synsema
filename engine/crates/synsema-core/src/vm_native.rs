@@ -1345,6 +1345,19 @@ impl Interpreter {
             st.left.set(native_tier::threshold().saturating_sub(1).max(1));
             return OsrStep::Stay;
         }
+        // LoopBack se ejecuta también después del último elemento. No compilar ni
+        // reconstruir un frame para salir enseguida. EachNextV consume el fin en la VM.
+        if n > 0 {
+            if let Ins::EachNextV { it, .. } = chunk.code[to as usize].get() {
+                if let Some(EachItems::Range(r)) = self.vm_iters.get(iter_base + it as usize) {
+                    if !r.next.is_some_and(|i| if r.step > 0 { i < r.hi } else { i > r.hi }) {
+                        #[cfg(feature = "perf-diagnostics")]
+                        native_tier::diagnostics::record_site("osr.range_done".into());
+                        return OsrStep::Stay;
+                    }
+                }
+            }
+        }
         if st.code.get().is_none() {
             #[cfg(feature = "perf-diagnostics")]
             let started = std::time::Instant::now();
