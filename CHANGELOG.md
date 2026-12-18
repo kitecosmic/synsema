@@ -10,6 +10,11 @@ Each says what changed, why, and what to write instead.
 
 Versions follow the release tags (`v0.6.24`, `v0.6.25`, …). Dates are the release date.
 
+## v0.6.79
+
+- Matrix products and batches use the calling thread for the last block. Windows avoids small two-way splits and favors concurrent requests for medium products on hosts with bitwise guarantees. Explicit thread budgets remain in effect.
+- [Measurements, throughput and latency](engine/perf/RESULTS-v0.6.79.md).
+
 ## v0.6.78
 
 - On Windows, the CLI commits large mimalloc pages on demand. This reduces private memory after HTTP bursts and during training. Explicit host settings still take precedence.
