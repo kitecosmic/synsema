@@ -1,5 +1,25 @@
 # v0.6.80 · Validación integral del motor
 
+## Cierre en desarrollo · 2a6697d
+
+El [CI 50194470439](https://github.com/kitecosmic/synsema/actions/runs/50194470439)
+aprobó los 12 trabajos, incluidos auditoría, pruebas generales, macOS,
+WASM y bases de datos. El log de databases confirmó diez pruebas contra
+MySQL real, sin fallos. Quedan avisos de mantenimiento, sin exclusiones
+nuevas en la auditoría.
+
+Se recalcularon las 123 diferencias contra el ancla y las 123 de
+previous.delta_pct. previous.version fue 0.6.79 y previous.environment_changes
+estuvo vacío. Frente a .79 ningún cambio superó ±0,3 %. El incremento
+máximo fue 0,041706 % en s_nbody_chico|jit. Frente al ancla hubo 113
+reducciones superiores al 0,3 % y ningún aumento sobre ese margen.
+Máximo aumento 0,135511 % en s_text_join|ref. Sin cambios de presupuestos.
+
+Tras el CI se ejecutó desde la raíz
+`python engine/perf/guard.py --record-version 0.6.80 50194470439 ruta/perf.json`.
+Los [123 totales registrados](history/0.6.80.json) reproducen exactamente
+el artefacto. Se cierra la serie en desarrollo, sin publicar ni integrar.
+
 ## Alcance
 
 La base inmediata es ec2a4a4. El CI de .79 terminó con todos los trabajos
