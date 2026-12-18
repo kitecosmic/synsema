@@ -507,19 +507,16 @@ pub fn dumps_syn_into(v: &SynValue, out: &mut String) {
             Frame::Value(SynValue::Map(m)) => { out.push('{'); stack.push(Frame::Map(m, 0)); }
             Frame::Value(other) => dumps_into(&syn_to_json(&other), out),
             Frame::List(l, index) => {
+                use synsema_core::synlist::Elem;
                 let b = l.borrow();
-                if index == b.len() { out.push(']'); continue; }
+                let Some(element) = b.elem(index) else { out.push(']'); continue; };
                 if index > 0 { out.push_str(", "); }
-                if let Some(xs) = b.as_ints() {
-                    push_int(xs[index], out);
-                    stack.push(Frame::List(l.clone(), index + 1));
-                } else if let Some(xs) = b.as_floats() {
-                    push_float(xs[index], out);
-                    stack.push(Frame::List(l.clone(), index + 1));
-                } else {
-                    let value = b.as_values().unwrap()[index].clone();
-                    stack.push(Frame::List(l.clone(), index + 1));
-                    stack.push(Frame::Value(value));
+                stack.push(Frame::List(l.clone(), index + 1));
+                match element {
+                    Elem::Int(x) => push_int(x, out),
+                    Elem::Float(x) => push_float(x, out),
+                    Elem::Bool(x) => out.push_str(if x { "true" } else { "false" }),
+                    Elem::Value(value) => stack.push(Frame::Value(value.clone())),
                 }
             }
             Frame::Map(m, index) => {
@@ -1135,6 +1132,17 @@ mod tests {
         assert_eq!(dumps_syn(&m), "[false, true, false, true]");
         let f = synsema_core::types::syn_array(ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&[2]), vec![1.0, 2.5]).unwrap());
         assert_eq!(dumps_syn(&f), "[1.0, 2.5]");
+    }
+
+    #[test]
+    fn compact_boolean_list_serializes_without_boxing() {
+        use synsema_core::types::{syn_list_of, SynList};
+        let mut flags = SynList::new();
+        flags.push(SynValue::Bool(true));
+        flags.push(SynValue::Bool(false));
+        let value = syn_list_of(flags);
+        assert_eq!(dumps_syn(&value), "[true, false]");
+        assert!(matches!(value, SynValue::List(l) if !l.borrow().is_values()));
     }
 
     #[test]

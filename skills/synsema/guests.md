@@ -1,5 +1,7 @@
 # Guests — Synsema inside a host with its own wasm ABI (Vela / Horizen)
 
+> **Historical Vela adapter.** New releases omit the Vela guest. Use a matching historical tag for an existing deployment. For other TEEs see [attestation.md](attestation.md).
+
 Read this when the user writes a **Vela app** in `.syn`, a **client** that talks to it, a **trigger
 contract** for it, or wants Synsema inside another host that instantiates a wasm module and calls
 its own exports (not a WASI command, not the `synsema_host` imports). Everything below was read

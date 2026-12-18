@@ -1,9 +1,9 @@
 //! El cuerpo de una lista (F4.8e de specs/compute-rendimiento.md): `ListRef` es
-//! `Rc<RefCell<SynList>>`. Una lista de enteros o de floats guarda sus números sin caja (8 bytes por
-//! elemento en vez de los 24 de un `SynValue`), como los "elements kinds" de V8; cualquier otra cosa,
+//! `Rc<RefCell<SynList>>`. Una lista compacta guarda enteros y floats en 8 bytes por
+//! elemento y booleanos en 1 byte (un `SynValue` ocupa 24 bytes); cualquier otra cosa,
 //! valores. La transición es de una sola vía: lo que necesita los elementos como `SynValue` (casi todo
 //! el código genérico) pide `list_values`, que la pasa a valores para siempre. Lo observable es lo
-//! mismo en las tres: el orden, la igualdad, el texto, el copy-on-write (lo hace el `Rc`).
+//! mismo en todas: el orden, la igualdad, el texto, el copy-on-write (lo hace el `Rc`).
 
 use synsema_heap::{Ref, RefMut};
 use std::fmt;
@@ -28,6 +28,7 @@ pub enum Elem<'a> {
     Value(&'a SynValue),
     Int(i64),
     Float(f64),
+    Bool(bool),
 }
 
 #[derive(Clone)]
@@ -37,6 +38,7 @@ enum Repr {
     Ints(Vec<i64>),
     /// Todos `Number::Float`.
     Floats(Vec<f64>),
+    Bools(Vec<bool>),
 }
 
 impl Default for SynList {
@@ -52,6 +54,100 @@ impl SynList {
 
     pub fn with_capacity(n: usize) -> SynList {
         SynList(Repr::Values(Vec::with_capacity(n)))
+    }
+
+    /// El primer resultado decide qué tipo de vector reservar.
+    pub(crate) fn for_first(first: &SynValue, n: usize) -> Self {
+        Self(match first {
+            SynValue::Number(Number::Int(_)) => Repr::Ints(Vec::with_capacity(n)),
+            SynValue::Number(Number::Float(_)) => Repr::Floats(Vec::with_capacity(n)),
+            SynValue::Bool(_) => Repr::Bools(Vec::with_capacity(n)),
+            _ => Repr::Values(Vec::with_capacity(n)),
+        })
+    }
+
+    pub(crate) fn slice(&self, start: usize, end: usize) -> Self {
+        Self(match &self.0 {
+            Repr::Ints(v) => Repr::Ints(v[start..end].to_vec()),
+            Repr::Floats(v) => Repr::Floats(v[start..end].to_vec()),
+            Repr::Bools(v) => Repr::Bools(v[start..end].to_vec()),
+            Repr::Values(v) => Repr::Values(v[start..end].to_vec()),
+        })
+    }
+
+    pub(crate) fn reverse(&mut self) {
+        match &mut self.0 {
+            Repr::Values(v) => v.reverse(),
+            Repr::Ints(v) => v.reverse(),
+            Repr::Floats(v) => v.reverse(),
+            Repr::Bools(v) => v.reverse(),
+        }
+    }
+
+    pub(crate) fn extend_list(&mut self, other: &Self) {
+        if other.is_empty() {
+            return;
+        }
+        if self.is_empty() {
+            self.clone_from(other);
+            return;
+        }
+        match (&mut self.0, &other.0) {
+            (Repr::Ints(a), Repr::Ints(b)) => a.extend_from_slice(b),
+            (Repr::Floats(a), Repr::Floats(b)) => a.extend_from_slice(b),
+            (Repr::Bools(a), Repr::Bools(b)) => a.extend_from_slice(b),
+            (Repr::Values(a), Repr::Values(b)) => a.extend_from_slice(b),
+            (Repr::Values(a), _) => a.extend(other.iter_owned()),
+            // Un literal puede guardar valores generales aunque todos sean del mismo tipo.
+            (_, Repr::Values(b)) => {
+                for value in b {
+                    self.push(value.clone());
+                }
+            }
+            _ => self.values_mut().extend(other.iter_owned()),
+        }
+    }
+
+    pub(crate) fn insert(&mut self, i: usize, value: SynValue) {
+        if i == self.len() {
+            self.push(value);
+            return;
+        }
+        match (&mut self.0, &value) {
+            (Repr::Ints(v), SynValue::Number(Number::Int(n))) => v.insert(i, *n),
+            (Repr::Floats(v), SynValue::Number(Number::Float(n))) => v.insert(i, *n),
+            (Repr::Bools(v), SynValue::Bool(b)) => v.insert(i, *b),
+            _ => self.values_mut().insert(i, value),
+        }
+    }
+
+    /// Busca sin copiar valores generales ni materializar el resto de una lista compacta.
+    pub(crate) fn try_position<E>(&self, mut test: impl FnMut(&SynValue) -> Result<bool, E>) -> Result<Option<usize>, E> {
+        if let Some(values) = self.as_values() {
+            for (i, value) in values.iter().enumerate() {
+                if test(value)? {
+                    return Ok(Some(i));
+                }
+            }
+        } else {
+            for (i, value) in self.iter_owned().enumerate() {
+                if test(&value)? {
+                    return Ok(Some(i));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn as_bools(&self) -> Option<&[bool]> {
+        match &self.0 {
+            Repr::Bools(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn from_bools(v: Vec<bool>) -> Self {
+        Self(Repr::Bools(v))
     }
 
     /// Una lista de enteros sin caja.
@@ -70,6 +166,7 @@ impl SynList {
             Repr::Values(v) => v.len(),
             Repr::Ints(v) => v.len(),
             Repr::Floats(v) => v.len(),
+            Repr::Bools(v) => v.len(),
         }
     }
 
@@ -78,29 +175,38 @@ impl SynList {
         self.len() == 0
     }
 
-    /// Si guarda valores (no números sin caja).
+    /// Los elementos compactos siempre están presentes.
+    pub(crate) fn missing_count(&self) -> usize {
+        self.as_values().map_or(0, |items| {
+            items.iter().filter(|v| matches!(v, SynValue::Nothing)).count()
+        })
+    }
+
+    /// Si guarda valores generales.
     #[inline]
     pub fn is_values(&self) -> bool {
         matches!(self.0, Repr::Values(_))
     }
 
     /// El elemento `i` sin copiarlo.
-    #[inline]
+    #[inline(always)]
     pub fn elem(&self, i: usize) -> Option<Elem<'_>> {
         match &self.0 {
             Repr::Values(v) => v.get(i).map(Elem::Value),
             Repr::Ints(v) => v.get(i).map(|x| Elem::Int(*x)),
             Repr::Floats(v) => v.get(i).map(|x| Elem::Float(*x)),
+            Repr::Bools(v) => v.get(i).map(|x| Elem::Bool(*x)),
         }
     }
 
     /// El elemento `i` (una copia: los números sin caja no tienen un `SynValue` adentro).
-    #[inline]
+    #[inline(always)]
     pub fn get(&self, i: usize) -> Option<SynValue> {
         match &self.0 {
             Repr::Values(v) => v.get(i).cloned(),
             Repr::Ints(v) => v.get(i).map(|x| SynValue::Number(Number::Int(*x))),
             Repr::Floats(v) => v.get(i).map(|x| SynValue::Number(Number::Float(*x))),
+            Repr::Bools(v) => v.get(i).map(|x| SynValue::Bool(*x)),
         }
     }
 
@@ -142,14 +248,30 @@ impl SynList {
     }
 
     /// Agrega `x` al final. Una lista vacía toma la forma del primer elemento; una lista sin caja
-    /// sigue así mientras le lleguen números de su tipo (si no, pasa a valores).
+    /// sigue así mientras le lleguen elementos de su tipo (si no, pasa a valores).
     pub fn push(&mut self, x: SynValue) {
         match (&mut self.0, &x) {
             (Repr::Ints(v), SynValue::Number(Number::Int(n))) => v.push(*n),
             (Repr::Floats(v), SynValue::Number(Number::Float(f))) => v.push(*f),
-            (Repr::Values(v), SynValue::Number(Number::Int(n))) if v.is_empty() => self.0 = Repr::Ints(vec![*n]),
-            (Repr::Values(v), SynValue::Number(Number::Float(f))) if v.is_empty() => self.0 = Repr::Floats(vec![*f]),
-            _ => self.values_mut().push(x),
+            (Repr::Bools(v), SynValue::Bool(b)) => v.push(*b),
+            (Repr::Values(v), _) if !v.is_empty() => v.push(x),
+            _ => self.push_transition(x),
+        }
+    }
+
+    /// Elegir o cambiar de representación se paga una sola vez por transición.
+    #[inline(never)]
+    fn push_transition(&mut self, x: SynValue) {
+        if let Repr::Values(values) = &mut self.0 {
+            debug_assert!(values.is_empty());
+            match x {
+                SynValue::Number(Number::Int(n)) => self.0 = Repr::Ints(vec![n]),
+                SynValue::Number(Number::Float(f)) => self.0 = Repr::Floats(vec![f]),
+                SynValue::Bool(b) => self.0 = Repr::Bools(vec![b]),
+                other => values.push(other),
+            }
+        } else {
+            self.values_mut().push(x);
         }
     }
 
@@ -158,6 +280,8 @@ impl SynList {
         match (&mut self.0, &x) {
             (Repr::Ints(v), SynValue::Number(Number::Int(n))) => v[i] = *n,
             (Repr::Floats(v), SynValue::Number(Number::Float(f))) => v[i] = *f,
+            (Repr::Bools(v), SynValue::Bool(b)) => v[i] = *b,
+            (Repr::Values(v), _) => v[i] = x,
             _ => self.values_mut()[i] = x,
         }
     }
@@ -166,7 +290,9 @@ impl SynList {
     pub fn to_vec(&self) -> Vec<SynValue> {
         match &self.0 {
             Repr::Values(v) => v.clone(),
-            r => boxed(r.clone()),
+            Repr::Ints(v) => v.iter().map(|&x| SynValue::Number(Number::Int(x))).collect(),
+            Repr::Floats(v) => v.iter().map(|&x| SynValue::Number(Number::Float(x))).collect(),
+            Repr::Bools(v) => v.iter().copied().map(SynValue::Bool).collect(),
         }
     }
 
@@ -184,6 +310,7 @@ impl SynList {
             Repr::Values(v) => v.iter().for_each(f),
             Repr::Ints(v) => v.iter().for_each(|x| f(&SynValue::Number(Number::Int(*x)))),
             Repr::Floats(v) => v.iter().for_each(|x| f(&SynValue::Number(Number::Float(*x)))),
+            Repr::Bools(v) => v.iter().for_each(|x| f(&SynValue::Bool(*x))),
         }
     }
 
@@ -199,6 +326,7 @@ fn boxed(r: Repr) -> Vec<SynValue> {
         Repr::Values(v) => v,
         Repr::Ints(v) => v.into_iter().map(|x| SynValue::Number(Number::Int(x))).collect(),
         Repr::Floats(v) => v.into_iter().map(|x| SynValue::Number(Number::Float(x))).collect(),
+        Repr::Bools(v) => v.into_iter().map(SynValue::Bool).collect(),
     }
 }
 

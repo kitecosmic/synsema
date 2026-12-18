@@ -259,26 +259,88 @@ pub fn builtin(interp: &mut Interpreter, args: &[SynValue], kind: Kind) -> Resul
     }
 }
 
+// v0.6.71: recorrer en orden lógico, incluso para vistas transpuestas o invertidas.
+// No agrupar sumas parciales: cambiaría el redondeo de la acumulación f64.
+#[inline]
+fn fold_f32<'a>(values: impl ExactSizeIterator<Item = &'a f32>, kind: Kind) -> f32 {
+    // Iterator::sum devuelve -0.0 sin elementos. reduce_f64 define +0.0.
+    if values.len() == 0 {
+        debug_assert!(kind == Kind::Sum);
+        return 0.0;
+    }
+    let wide = values.map(|&x| f64::from(x));
+    let result = match kind {
+        Kind::Sum => wide.sum::<f64>(),
+        Kind::Max => {
+            let mut best = f64::NEG_INFINITY;
+            for value in wide {
+                // f64::max por sí solo descarta NaN.
+                if value.is_nan() {
+                    return f32::NAN;
+                }
+                best = best.max(value);
+            }
+            best
+        }
+        _ => unreachable!("only sum and max use fold_f32"),
+    };
+    result as f32
+}
+
+fn reduce_f32(a: &ArrayD<f32>, kind: Kind, axis: Option<Axis>) -> SynValue {
+    let Some(axis) = axis else {
+        return syn_float(f64::from(fold_f32(a.iter(), kind)));
+    };
+    let result = a.map_axis(axis, |lane| match lane.as_slice() {
+        Some(slice) => fold_f32(slice.iter(), kind),
+        None => fold_f32(lane.iter(), kind),
+    });
+    if result.ndim() == 0 {
+        syn_float(f64::from(result[[]]))
+    } else {
+        crate::types::syn_array32(result)
+    }
+}
+
 fn reduce_array(a: &crate::types::NdArray, kind: Kind, axis: Option<i64>, lvl: f64, ddof: f64) -> Result<SynValue, Control> {
+    #[cfg(feature = "perf-diagnostics")]
+    let _region = crate::native_tier::diagnostics::REDUCE.enter();
     let who = kind.name();
-    // v0.6.56 (F6): un `f32` se acumula en `f64` y sale redondeado a `f32` una vez.
-    let out = crate::arrays::Num::of(a);
-    let a: &ArrayD<f64> = &a.numbers_f64();
     if a.is_empty() && !matches!(kind, Kind::Sum | Kind::Product) {
         return Err(err(format!("{} of an empty array", who)));
     }
-    match axis {
-        None => {
-            let vals: Vec<f64> = a.iter().copied().collect();
-            Ok(out.number(reduce_f64(kind, &vals, lvl, ddof)))
-        }
+    let axis = match axis {
+        None => None,
         Some(k) => {
             let nd = a.ndim() as i64;
             let k2 = if k < 0 { k + nd } else { k };
             if k2 < 0 || k2 >= nd {
                 return Err(err(format!("{}: axis {} out of range for a {}-D array", who, k, nd)));
             }
-            let r = a.map_axis(Axis(k2 as usize), |lane| {
+            Some(Axis(k2 as usize))
+        }
+    };
+    if let crate::types::NdArray::F32(values) = a {
+        if matches!(kind, Kind::Sum | Kind::Max) {
+            return Ok(reduce_f32(values, kind, axis));
+        }
+    }
+    let out = crate::arrays::Num::of(a);
+    let a: &ArrayD<f64> = &a.numbers_f64();
+    match axis {
+        None => {
+            #[cfg(feature = "perf-diagnostics")]
+            crate::native_tier::diagnostics::reduction_vectors(1, a.len());
+            let vals: Vec<f64> = a.iter().copied().collect();
+            Ok(out.number(reduce_f64(kind, &vals, lvl, ddof)))
+        }
+        Some(axis) => {
+            #[cfg(feature = "perf-diagnostics")]
+            {
+                let length = a.shape()[axis.index()];
+                crate::native_tier::diagnostics::reduction_vectors(a.len().checked_div(length).unwrap_or(0), a.len());
+            }
+            let r = a.map_axis(axis, |lane| {
                 let v: Vec<f64> = lane.iter().copied().collect();
                 reduce_f64(kind, &v, lvl, ddof)
             });

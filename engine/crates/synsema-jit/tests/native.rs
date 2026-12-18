@@ -8,6 +8,70 @@ use synsema_core::interpreter::{run_source, Control, Interpreter};
 use synsema_core::native_tier;
 use synsema_core::parser::parse_source;
 
+#[test]
+fn power_of_two_modulo_keeps_floor_semantics() {
+    synsema_jit::install();
+    let before = native_tier::stats();
+    let r = run_source(
+        concat!(
+            "let total be 0\n",
+            "each i in range(0, 65536)\n",
+            "    let x be i - 32768\n",
+            "    set total to total + x % 256 + x % 1\n",
+            "print(total)\n",
+        ),
+        "mod_floor.syn",
+    );
+    assert!(r.success, "{:?}", r.errors);
+    assert_eq!(r.output, vec!["8355840"]);
+    assert!(native_tier::stats().osr > before.osr);
+}
+
+#[test]
+fn power_of_two_modulo_exits_before_a_big_dividend() {
+    synsema_jit::install();
+    let before = native_tier::stats();
+    let r = run_source(
+        concat!(
+            "let xs be [0, -1, -257, 256, -9223372036854775808]\n",
+            "let s be 0\n",
+            "each i in range(0, 50000)\n",
+            "    when i == 45000\n",
+            "        set xs[0] to 9223372036854775811\n",
+            "    set s to s + xs[i % 5] % 256\n",
+            "print(s)\n",
+        ),
+        "mod_big.syn",
+    );
+    assert!(r.success, "{:?}", r.errors);
+    assert_eq!(r.output, vec!["5103000"]);
+    let after = native_tier::stats();
+    assert!(after.osr > before.osr && after.deopts > before.deopts);
+}
+
+#[test]
+fn integer_index_keeps_negative_offsets_and_exits_on_map_lookup() {
+    synsema_jit::install();
+    let before = native_tier::stats();
+    let r = run_source(
+        concat!(
+            "let xs be [3, 7]\n",
+            "let original be xs\n",
+            "let total be 0\n",
+            "each i in range(0, 50000)\n",
+            "    when i == 45000\n",
+            "        set xs to {\"-1\": 13, \"-2\": 17}\n",
+            "    set total to total + xs[(i % 2) - 2]\n",
+            "print(total, original[-1])\n",
+        ),
+        "index_int.syn",
+    );
+    assert!(r.success, "{:?}", r.errors);
+    assert_eq!(r.output, vec!["300000 7"]);
+    let after = native_tier::stats();
+    assert!(after.osr > before.osr && after.deopts > before.deopts);
+}
+
 /// v0.6.63: las claves enteras de un mapa deben permanecer en el nivel nativo
 /// y conservar su representación textual.
 #[test]
@@ -73,6 +137,84 @@ fn a_native_loop_writes_a_map_parameter_with_value_semantics() {
     assert_eq!(r.output, vec!["6671 4 3"]);
     let after = native_tier::stats();
     assert!(after.osr > before.osr, "la escritura en el mapa parámetro no entró al nivel nativo: {:?} → {:?}", before, after);
+}
+
+#[test]
+fn append_after_foreign_call_preserves_alias_and_spaced_division_allows_osr() {
+    synsema_jit::install();
+    let before = native_tier::stats();
+    let r = run_source(
+        concat!(
+            "task box_item(i)\n",
+            "    give [i]\n",
+            "task build(xs, divisor)\n",
+            "    each i in range(0, 2000)\n",
+            "        set xs to append(xs, box_item(i))\n",
+            "    give xs[1999][0] // divisor\n",
+            "let original be [[42]]\n",
+            "print(build(original, 2), length(original), original[0][0])\n",
+        ),
+        "foreign_append.syn",
+    );
+    assert!(r.success, "{:?}", r.errors);
+    assert_eq!(r.output, vec!["999 1 42"]);
+    let after = native_tier::stats();
+    assert!(after.osr > before.osr && after.foreign > before.foreign, "{before:?} → {after:?}");
+}
+
+#[test]
+fn append_keeps_a_snapshot_returned_by_the_foreign_call() {
+    synsema_jit::install();
+    let r = run_source(
+        concat!(
+            "task item(xs, i)\n",
+            "    when i == 1500\n",
+            "        give xs\n",
+            "    give [i]\n",
+            "task build()\n",
+            "    let xs be []\n",
+            "    each i in range(0, 2000)\n",
+            "        set xs to append(xs, item(xs, i))\n",
+            "    give xs\n",
+            "let result be build()\n",
+            "print(length(result), length(result[1500]), result[1500][1499][0])\n",
+        ),
+        "append_snapshot.syn",
+    );
+    assert!(r.success, "{:?}", r.errors);
+    assert_eq!(r.output, vec!["2000 1500 1499"]);
+}
+
+#[test]
+fn spaced_division_keeps_the_hint_for_unknown_names() {
+    synsema_jit::install();
+    let r = run_source("print(42 // missing_divisor)\n", "division_hint.syn");
+    assert!(!r.success);
+    assert!(r.errors.iter().any(|e| e.contains("comments in Synsema")), "{:?}", r.errors);
+}
+
+#[test]
+fn exhausted_ranges_do_not_disable_later_long_invocations() {
+    synsema_jit::install();
+    let before = native_tier::stats();
+    let r = run_source(
+        concat!(
+            "task walk(lo, hi, step)\n",
+            "    let count be 0\n",
+            "    each i in range(lo, hi, step)\n",
+            "        set count to count + 1\n",
+            "    give [count]\n",
+            "let total be 0\n",
+            "each k in range(0, 1200)\n",
+            "    set total to total + walk(0, 1, 1)[0] + walk(1, 0, -1)[0]\n",
+            "print(total, walk(0, 0, 1)[0], walk(5000, 0, -2)[0], walk(0, 5000, 2)[0])\n",
+            "print(walk(9223372036854775806, 9223372036854775807, 2)[0])\n",
+        ),
+        "range_tail.syn",
+    );
+    assert!(r.success, "{:?}", r.errors);
+    assert_eq!(r.output, vec!["2400 0 2500 2500", "1"]);
+    assert!(native_tier::stats().osr > before.osr);
 }
 
 #[test]

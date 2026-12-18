@@ -2029,7 +2029,10 @@ impl<'r, 's> Compiler<'r, 's> {
                 self.bind(end);
                 Opnd::Reg(dst)
             }
-            K::BinaryOp { operator, right, .. } if *operator == BinOp::FloorDiv && floor_div_hint(n, right) => {
+            K::BinaryOp { operator, right, .. } if *operator == BinOp::FloorDiv
+                && floor_div_hint(n, right)
+                // Un nombre resuelto con certeza nunca dispara la sugerencia de comentario.
+                && !matches!(self.target(right), Target::Slot { definite: true, .. }) => {
                 self.exec_expr(n, want)
             }
             K::BinaryOp { left, operator, right } => {
@@ -2963,6 +2966,8 @@ impl Interpreter {
         pc0: usize,
         resume: Option<(Vec<VmFrame>, usize, usize)>,
     ) -> Result<SynValue, Control> {
+        #[cfg(feature = "perf-diagnostics")]
+        let _region = crate::native_tier::diagnostics::VM.enter();
         // El chunk, el frame y la ventana de registros cambian al entrar a una llamada y al volver
         // (F3.2); `entry` es cuántas llamadas de la VM había al empezar: las de arriba son nuestras.
         let mut chunk = chunk.clone();
@@ -3055,6 +3060,7 @@ impl Interpreter {
                     let o = self.opnd(&chunk, &env, base, obj, at)?;
                     let i = self.opnd(&chunk, &env, base, idx, at)?;
                     let found = match (&o, &i) {
+                        (SynValue::Map(m), SynValue::Number(Number::Int(k))) => m.borrow().get_int(*k).cloned(),
                         (SynValue::Map(m), SynValue::Text(k)) => m.borrow().get_cached_key(k, &chunk.key_ics[ic as usize]).cloned(),
                         (SynValue::List(l), SynValue::Number(Number::Int(k))) => {
                             let items = l.borrow();
@@ -3153,6 +3159,11 @@ impl Interpreter {
                 Ins::BinaryAny { dst, op, a, b } => (|| {
                     let a = self.opnd(&chunk, &env, base, a, at)?;
                     let b = self.opnd(&chunk, &env, base, b, at)?;
+                    if op == BinOp::Sub && matches!(a, SynValue::Array(_))
+                        && self.vm_fuse_sub(&chunk, &env, base, &mut pc, dst, &a, &b)
+                    {
+                        return Ok(());
+                    }
                     let v = self.exec_binary(a, op, b, &chunk.locs[chunk.loc[at] as usize])?;
                     self.put(base, dst, v);
                     Ok(())
@@ -3767,6 +3778,75 @@ impl Interpreter {
     // Los brazos pesados y poco frecuentes del bucle, fuera de línea (como F1.10 con `exec_node`):
     // así el despacho de las instrucciones calientes queda chico y el compilador no lo reacomoda
     // cada vez que cambia uno de estos.
+
+    /// Una resta consumida por exp o la división, con a lo sumo una lectura de
+    /// variable para el divisor. No se salta ningún Steps ni CheckCancel.
+    /// Si falta la variable o la forma no coincide se ejecutan las dos
+    /// operaciones originales, con sus ubicaciones y prioridad de errores.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn vm_fuse_sub(
+        &mut self, chunk: &Chunk, env: &Rc<RefCell<Environment>>, base: usize,
+        pc: &mut usize, dst: Reg, a: &SynValue, b: &SynValue,
+    ) -> bool {
+        if dst == DISCARD || !matches!(b, SynValue::Array(_)) {
+            return false;
+        }
+        let Some(next) = chunk.code.get(*pc).map(Cell::get) else { return false };
+        if let Ins::CallBuiltin { dst: out, func, args, n: 1, site } = next {
+            // Sólo la llamada posicional directa. El resto conserva el despacho
+            // normal, incluso con auditoría, recursos retenidos o marcas de paquete.
+            if args != dst || func == dst || chunk.mark != 0 || self.labels
+                || self.recursion_depth >= MAX_RECURSION || !self.pending_kwargs.is_empty()
+                || chunk.sites[site as usize].names.is_some() || crate::audit_loc::around() != 0
+            {
+                return false;
+            }
+            let SynValue::Builtin(bt) = &self.vm_regs[base + func as usize] else { return false };
+            if bt.name != "exp" || bt.param_names.is_some() || bt.meta.lineage_source
+                || !EXP_BUILTIN.with(|f| Rc::ptr_eq(f, &bt.func))
+            {
+                return false;
+            }
+            let Some(result) = crate::arrays::sub_exp_f32(a, b) else { return false };
+            self.put(base, func, SynValue::Nothing);
+            self.put(base, args, SynValue::Nothing);
+            self.put(base, out, result);
+            *pc += 1;
+            return true;
+        }
+        let load = match next {
+            Ins::LoadGlobal { dst, name, ic } | Ins::LoadName { dst, name, ic } => Some((dst, name, ic)),
+            _ => None,
+        };
+        let div_pc = *pc + usize::from(load.is_some());
+        let Some(Ins::BinaryAny { dst: out, op: BinOp::Div, a: Opnd::Reg(r), b: divisor }) = chunk.code.get(div_pc).map(Cell::get) else {
+            return false;
+        };
+        if r != dst {
+            return false;
+        }
+        let n = match load {
+            Some((tmp, name, ic)) if tmp != dst && divisor == Opnd::Reg(tmp) => {
+                let Some(SynValue::Number(Number::Int(n))) = self.load_free(chunk, env, name, ic) else { return false };
+                n
+            }
+            None if matches!(divisor, Opnd::Const(_) | Opnd::Local(_) | Opnd::RLocal(_) | Opnd::Copy(_))
+                && divisor != Opnd::Copy(dst) => {
+                let Some(n) = self.peek_int(chunk, env, base, divisor) else { return false };
+                n
+            }
+            _ => return false,
+        };
+        let Some(result) = crate::arrays::sub_div_f32(a, b, n) else { return false };
+        self.put(base, dst, SynValue::Nothing);
+        if let Some((tmp, ..)) = load {
+            self.put(base, tmp, SynValue::Nothing);
+        }
+        self.put(base, out, result);
+        *pc = div_pc + 1;
+        true
+    }
 
     /// Un operador binario por el camino genérico (el de `BinaryAny`), fuera del despacho: lo usan
     /// la adaptación, las guardas que fallan y el desborde.
@@ -4511,6 +4591,14 @@ impl Interpreter {
                         items[j].clone()
                     })
                 }
+                (SynValue::Map(m), SynValue::Number(Number::Int(k)))
+                    if module_env_of_map(m).is_none() && !is_trusted_view(m) =>
+                {
+                    m.borrow_mut().get_int_mut(*k).map(|slot| {
+                        make_unique(slot);
+                        slot.clone()
+                    })
+                }
                 (SynValue::Map(m), SynValue::Text(k)) if module_env_of_map(m).is_none() => {
                     m.borrow_mut().get_cached_key_mut(k, &chunk.key_ics[ic as usize]).map(|slot| {
                         make_unique(slot);
@@ -4581,6 +4669,12 @@ impl Interpreter {
                         }
                         None => false,
                     }
+                }
+                (SynValue::Map(m), SynValue::Number(Number::Int(k)))
+                    if module_env_of_map(m).is_none() && !is_trusted_view(m) =>
+                {
+                    m.borrow_mut().set_int(*k, v.clone());
+                    true
                 }
                 (SynValue::Map(m), SynValue::Text(k)) if module_env_of_map(m).is_none() => {
                     let mut b = m.borrow_mut();

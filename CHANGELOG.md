@@ -1,5 +1,7 @@
 # Changelog
 
+- Upcoming releases pause only the Vela adapter. They omit `synsema-vela-guest.wasm` and its checksum. Existing releases remain available. Generic WASM, attested execution and blockchain APIs are unchanged. See [Vela compatibility](packages/guests/vela/PAUSED.md).
+
 - Package top-level capability errors now explain that the operation must move into a task declaring the capability, even if another task already declares it.
 
 Notable changes to the Synsema language, engine and tooling. The entries that matter most are the
@@ -7,6 +9,62 @@ Notable changes to the Synsema language, engine and tooling. The entries that ma
 Each says what changed, why, and what to write instead.
 
 Versions follow the release tags (`v0.6.24`, `v0.6.25`, …). Dates are the release date.
+
+## v0.6.80
+
+- Updated the engine lockfile to address five RustSec findings and refresh yanked dependencies.
+- [Engine validation](engine/perf/RESULTS-v0.6.80.md) covers training, BPE, matrix workloads, HTTP concurrency and memory against previous development builds.
+
+## v0.6.79
+
+- Matrix products and batches use the calling thread for the last block. Windows avoids small two-way splits and favors concurrent requests for medium products on hosts with bitwise guarantees. Explicit thread budgets remain in effect.
+- [Measurements, throughput and latency](engine/perf/RESULTS-v0.6.79.md).
+
+## v0.6.78
+
+- On Windows, the CLI commits large mimalloc pages on demand. This reduces private memory after HTTP bursts and during training. Explicit host settings still take precedence.
+- The HTTP probe supports repeated bursts and worker counts. Allocator diagnostics distinguish freed and replaced layouts. [Measurements and trade-offs](engine/perf/RESULTS-v0.6.78.md).
+
+## v0.6.77
+
+- The VM can evaluate `(a - b) / n` and `exp(logits - mx)` in one pass for compatible contiguous f32 arrays when the difference is consumed immediately. Both paths preserve intermediate f32 rounding. Saving the difference, inserting a timer or enabling labels keeps the separate operations.
+- The training benchmark accepts `--inline-softmax` to time centering and exponentiation together. [Results and per-run measurements](engine/perf/RESULTS-v0.6.77.md).
+
+## v0.6.76
+
+- Native code uses a bit mask for integer floor modulo by a positive constant power of two and a shorter call for proven integer indices. JIT modules declare helper groups on demand.
+- Calls to tasks without arguments that return a literal can be inlined while preserving step accounting, cancellation and depth checks.
+- CSV parsing resolves column types once per header. [Measurements and limitations](engine/perf/RESULTS-v0.6.76.md).
+
+## v0.6.75
+
+- The VM can keep locals in registers for spaced integer division when the divisor is definitely defined. Undefined names retain the comment hint.
+- Native loops skip exhausted ranges and throttle repeated short exits from while loops. Native append releases owned argument temporaries before checking whether the list must be copied. Borrowed arguments take a separate compiled path.
+- Native calls reuse argument storage. Performance diagnostics report generated code size and live allocation bytes.
+- The instruction guard now also reports changes from the last recorded development version. The fixed budget and per-row approvals are unchanged.
+
+## v0.6.74
+
+- Keep compact lists in their original storage during indexed reads, same-type writes, get, count, count_missing, contains and slice. Homogeneous boolean results from append and apply use one byte per element. A mixed write converts the list to general values.
+- Preserve compact storage through reverse, compatible insertions and concatenations, flatten and boolean sorting. Membership checks, index_of and join can read compact elements directly.
+
+## v0.6.73
+
+- Avoid temporary strings when indexing maps or updating nested entries with text and integer keys in the interpreter. Integer keys still use their canonical decimal spelling.
+- Reuse the validated position on cached map writes and use the same decimal formatter for integer keys in the JIT and interpreter.
+
+## v0.6.72
+
+- Accelerate exp on contiguous f32 arrays with at least 64 elements on supported x86-64 CPUs. Blocks near rounding boundaries or outside the fast range use the scalar implementation. Other formats and architectures retain the existing path.
+
+## v0.6.71
+
+- Reduce f32 arrays directly for sum and max, including axis reductions. Sum keeps the original f64 accumulation order. Both operations avoid a full f64 copy and per-lane vectors.
+
+## v0.6.70
+
+- Add opt-in performance diagnostics for JIT compilation, execution regions, allocator requests and array copies. The normal CLI keeps diagnostics disabled.
+- Add a [library benchmark suite](engine/perf/LIBRARIES.md) for BPE equivalence across Python, Node.js and Synsema, training matrix checks, packaged imports, labels, array sizes and authenticated loopback HTTP load.
 
 ## v0.6.69
 

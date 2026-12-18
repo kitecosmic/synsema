@@ -62,6 +62,12 @@ def python_bpe(text: str, vocab: int) -> tuple[list[list[int]], dict[str, float]
 
 def synsema_bpe(binary: Path, library: Path, text: str, vocab: int, jitless: bool) -> tuple[list[list[int]], float]:
     source = f'use "./tokenizador.syn" as tok\nlet m be tok.entrenar({json.dumps(text, ensure_ascii=False)}, {vocab})\nprint(json_encode(m.fusiones))\n'
+    library = library.resolve()
+    if library.is_file():
+        if library.name != "tokenizador.syn":
+            raise ValueError("expected tokenizador.syn")
+        library = library.parent
+    binary = binary.resolve()
     with tempfile.NamedTemporaryFile("w", suffix=".syn", prefix="bpe_compare_", dir=library, encoding="utf-8", delete=False) as f:
         f.write(source)
         path = Path(f.name)

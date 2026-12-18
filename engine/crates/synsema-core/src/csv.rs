@@ -325,6 +325,7 @@ pub fn csv_parse(args: &[SynValue]) -> Result<SynValue, Control> {
     let mut width_err: Option<Control> = None;
     let mut other_err: Option<Control> = None;
     let mut header_row: Vec<String> = Vec::new();
+    let mut column_types: Vec<Option<&str>> = Vec::new();
     let mut header_keys: Vec<Key> = Vec::new();
     let mut shape: Option<ShapeRef> = None;
     let mut seen_header = false;
@@ -379,6 +380,9 @@ pub fn csv_parse(args: &[SynValue]) -> Result<SynValue, Control> {
                         return;
                     }
                 }
+                // La cabecera es fija. Resolver una vez en el orden del archivo,
+                // sin adelantar conversiones ni cambiar la prioridad de errores.
+                column_types = header_row.iter().map(|h| ts.get(h).map(String::as_str)).collect();
             }
             // Las cabeceras como claves una vez por llamada: cada fila suma una referencia (F4.4).
             header_keys = header_row.iter().map(Key::from).collect();
@@ -388,8 +392,8 @@ pub fn csv_parse(args: &[SynValue]) -> Result<SynValue, Control> {
             return;
         }
         vals.clear();
-        for (h, f) in header_row.iter().zip(rec.iter()) {
-            vals.push(match types.as_ref().and_then(|t| t.get(h)) {
+        for (j, (h, f)) in header_row.iter().zip(rec.iter()).enumerate() {
+            vals.push(match column_types.get(j).copied().flatten() {
                 Some(_) if is_missing_marker(f, &missing) => SynValue::Nothing,
                 Some(ty) => match typed_field(&f.text, f.quoted, ty, h, ln) {
                     Ok(v) => v,
@@ -874,6 +878,17 @@ mod tests {
             }
             _ => panic!("expected map row"),
         }
+    }
+
+    #[test]
+    fn typed_columns_follow_header_order_across_rows() {
+        let mut types = SynMap::new();
+        types.insert("active", syn_text("bool"));
+        types.insert("id", syn_text("int"));
+        let mut opts = SynMap::new();
+        opts.insert("types", syn_map(types));
+        let rows = ok(csv_parse(&[syn_text("id,code,active\n007,004,yes\n008,005,no\n"), syn_map(opts)]));
+        assert_eq!(encode(rows), "id,code,active\r\n7,004,true\r\n8,005,false\r\n");
     }
 
     #[test]

@@ -772,6 +772,21 @@ impl MapObj {
         self.get_full(k).map(|(_, _, v)| v)
     }
     #[inline]
+    pub(crate) fn get_int(&self, key: i64) -> Option<&SynValue> {
+        self.get(itoa::Buffer::new().format(key))
+    }
+
+    #[inline]
+    pub(crate) fn get_int_mut(&mut self, key: i64) -> Option<&mut SynValue> {
+        self.get_mut(itoa::Buffer::new().format(key))
+    }
+
+    #[inline]
+    pub(crate) fn set_int(&mut self, key: i64, value: SynValue) -> Option<SynValue> {
+        self.set(itoa::Buffer::new().format(key), value)
+    }
+
+    #[inline]
     pub fn get_key_value(&self, k: &str) -> Option<(&Key, &SynValue)> {
         self.get_full(k).map(|(_, k, v)| (k, v))
     }
@@ -816,42 +831,42 @@ impl MapObj {
     /// tirarla); si no, la agrega al final. Mismo resultado que `insert`.
     #[inline]
     pub fn set(&mut self, k: &str, v: SynValue) -> Option<SynValue> {
+        self.set_borrowed(k, v, || Key::from(k))
+    }
+
+    /// Construye la clave propia sólo al insertar. Key y str tienen el
+    /// mismo hash por el contrato de Borrow<str>, también para texto compartido.
+    #[inline]
+    fn set_borrowed(&mut self, k: &str, v: SynValue, make_key: impl FnOnce() -> Key) -> Option<SynValue> {
+        use indexmap::map::raw_entry_v1::{RawEntryApiV1, RawEntryMut};
+
         if let Some(d) = self.dict_mut() {
-            if let Some(slot) = d.get_mut(k) {
-                return Some(std::mem::replace(slot, v));
+            let hash = d.hasher().hash_one(k);
+            match d.raw_entry_mut_v1().from_key_hashed_nocheck(hash, k) {
+                RawEntryMut::Occupied(mut entry) => return Some(entry.insert(v)),
+                RawEntryMut::Vacant(entry) => {
+                    let key = make_key();
+                    debug_assert_eq!(key.as_str(), k);
+                    entry.insert_hashed_nocheck(hash, key, v);
+                    return None;
+                }
             }
-            d.insert(Key::from(k), v);
-            return None;
         }
         if let Some(i) = self.get_index_of(k) {
             let slot = self.get_index_mut(i).expect("posición").1;
             return Some(std::mem::replace(slot, v));
         }
-        self.push_new(Key::from(k), v);
+        self.push_new(make_key(), v);
         None
     }
+
     /// `set m[k] to v`: como [`MapObj::set`]; si la clave es un texto nuevo, la comparte.
     #[inline]
     pub fn set_value_key(&mut self, k: &SynValue, v: SynValue) -> Option<SynValue> {
         match k {
-            SynValue::Text(s) => {
-                if let Some(d) = self.dict_mut() {
-                    if let Some(slot) = d.get_mut(&**s) {
-                        return Some(std::mem::replace(slot, v));
-                    }
-                    d.insert(Key(s.clone()), v);
-                    return None;
-                }
-                if let Some(i) = self.get_index_of(s) {
-                    let slot = self.get_index_mut(i).expect("posición").1;
-                    return Some(std::mem::replace(slot, v));
-                }
-                self.push_new(Key(s.clone()), v);
-                None
-            }
+            SynValue::Text(s) => self.set_borrowed(s, v, || Key(s.clone())),
             SynValue::Number(crate::number::Number::Int(i)) => {
-                let mut buf = [0u8; 20];
-                self.set(crate::interpreter::int_digits(*i, &mut buf), v)
+                self.set_int(*i, v)
             }
             other => self.set(&other.to_string(), v),
         }
@@ -1186,19 +1201,22 @@ impl MapObj {
         self.get_cached_mut_slow(key, ic)
     }
 
-    /// Llena la caché como la lectura y da el lugar por el camino de siempre (una forma: su
-    /// posición en línea; lo demás, `get_mut`).
+    /// La posición validada sigue siendo válida al hacer única la tabla:
+    /// la copia conserva el orden. No volver a buscar la clave por hash.
     #[inline(never)]
     fn get_cached_mut_slow(&mut self, key: &str, ic: &MapIc) -> Option<&mut SynValue> {
-        self.get_cached_slow(key, ic)?;
-        if matches!(self.layout.as_deref(), Some(Node::Shape(_))) {
-            return self.vals.get_mut(ic.slot.get() as usize);
-        }
-        self.get_mut(key)
+        let (i, _) = self.locate_cached(key, ic)?;
+        self.get_index_mut(i).map(|(_, value)| value)
     }
 
     #[inline(never)]
     fn get_cached_slow(&self, key: &str, ic: &MapIc) -> Option<&SynValue> {
+        self.locate_cached(key, ic).map(|(_, value)| value)
+    }
+
+    // La lectura sólo devuelve la referencia al JIT. La escritura usa la posición.
+    #[inline(always)]
+    fn locate_cached(&self, key: &str, ic: &MapIc) -> Option<(usize, &SynValue)> {
         let l = self.layout.as_ref()?;
         match &**l {
             Node::Shape(s) => {
@@ -1206,13 +1224,13 @@ impl MapObj {
                 ic.shape.set(addr(l));
                 ic.slot.set(i as u32);
                 drop(ic.pin.replace(Some(l.clone())));
-                Some(&self.vals[i])
+                Some((i, &self.vals[i]))
             }
             Node::Dict(d) => {
                 let c = ic.slot.get() as usize;
                 if let Some((k, v)) = d.get_index(c) {
                     if k.as_str() == key {
-                        return Some(v);
+                        return Some((c, v));
                     }
                 }
                 let (i, _, v) = d.get_full(key)?;
@@ -1222,9 +1240,9 @@ impl MapObj {
                 ic.shape.set(0);
                 drop(ic.pin.take());
                 ic.slot.set(i as u32);
-                Some(v)
+                Some((i, v))
             }
-            Node::Grown { .. } => self.get(key),
+            Node::Grown { .. } => self.get_full(key).map(|(i, _, value)| (i, value)),
         }
     }
 }
@@ -1736,6 +1754,27 @@ mod tests {
                 assert_eq!(as_int(m.get_cached_key(&k, &moving)), as_int(m.get(&k)), "{}", k);
             }
         }
+    }
+
+    #[test]
+    fn cached_writes_follow_keys_after_reordering() {
+        let cache = MapIc::default();
+        let mut map = SynMap::new();
+        for i in 0..=MAX_SHAPED {
+            map.insert(i.to_string(), syn_int(i as i64));
+        }
+        let shared = map.into_ref();
+        let mut map = shared.borrow_mut();
+        let before = map.to_map();
+        *map.get_cached_key_mut("1", &cache).unwrap() = syn_int(100);
+        assert_eq!(int(before.get("1").unwrap()), 1);
+        map.shift_remove("0");
+        map.insert("0", syn_int(0));
+        *map.get_cached_key_mut("1", &cache).unwrap() = syn_int(101);
+        *map.get_cached_key_mut("0", &cache).unwrap() = syn_int(102);
+        assert_eq!(int(map.get("1").unwrap()), 101);
+        assert_eq!(int(map.get("2").unwrap()), 2);
+        assert_eq!(int(map.last().unwrap().1), 102);
     }
 
     /// `Borrow<str>` exige que la clave hashee como su texto: si no, `get("x")` no la encuentra.

@@ -233,7 +233,69 @@ fn threads_for(m: usize, k: usize, n: usize, cap: usize, min_work: usize) -> usi
     let work = m.saturating_mul(k).saturating_mul(n);
     let by_work = (work / min_work).max(1);
     let by_tiles = (m.max(n) / MIN_TILE).max(1);
-    cap.min(by_work).min(by_tiles).max(1)
+    adjust_split(cap.min(by_work).min(by_tiles).max(1), work, min_work)
+}
+
+#[cfg(windows)]
+thread_local! {
+    static BUSY_SERVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// El servidor ya tiene otras peticiones ejecutando. Solo adaptar en hosts
+/// con promesa bit a bit y sin política explícita del operador.
+#[cfg(windows)]
+pub fn with_server_load<R>(busy: bool, job: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BUSY_SERVER.with(|flag| flag.set(self.0));
+        }
+    }
+    let adapt = busy && env_cap() == 0 && matmul_bitwise();
+    let _restore = Restore(BUSY_SERVER.with(|flag| flag.replace(adapt)));
+    job()
+}
+
+// En Windows, un único auxiliar cuesta más de lo que ahorra en productos
+// medianos. Con tres o más participantes se amortiza antes el arranque.
+#[inline]
+fn adjust_split(threads: usize, work: usize, min_work: usize) -> usize {
+    #[cfg(windows)]
+    if threads > 1 && work <= min_work.saturating_mul(8) && BUSY_SERVER.with(|flag| flag.get()) {
+        return 1;
+    }
+    if cfg!(windows) && threads == 2 && work < min_work.saturating_mul(4) {
+        1
+    } else {
+        threads
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn server_load_is_scoped() {
+    let unit = <f32 as Elem>::MIN_WORK;
+    with_server_load(true, || {
+        if env_cap() == 0 && matmul_bitwise() {
+            assert_eq!(adjust_split(3, 4 * unit, unit), 1);
+        }
+        assert_eq!(adjust_split(3, 9 * unit, unit), 3);
+    });
+    let failed = std::panic::catch_unwind(|| with_server_load(true, || panic!("handler")));
+    assert!(failed.is_err());
+    assert_eq!(adjust_split(3, 4 * unit, unit), 3);
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn two_way_split_crossover() {
+    let unit = <f32 as Elem>::MIN_WORK;
+    assert_eq!(threads_for(324, 324, 324, 12, unit), 1);
+    assert_eq!(threads_for(384, 384, 384, 2, unit), 1);
+    assert_eq!(threads_for(384, 384, 384, 3, unit), 3);
+    assert_eq!(threads_for(512, 512, 256, 2, unit), 2);
+    assert_eq!(batch_threads::<f32>(8, 192usize.pow(3), 2), 1);
+    assert_eq!(batch_threads::<f32>(8, 256usize.pow(3), 2), 2);
 }
 
 /// Cuántos hilos usar para `batches` productos de `work_each` (m·k·n) cada uno: cada producto va entero
@@ -242,8 +304,9 @@ pub fn batch_threads<T: Elem>(batches: usize, work_each: usize, cap: usize) -> u
     if cfg!(target_family = "wasm") || batches < 2 {
         return 1;
     }
-    let by_work = (batches.saturating_mul(work_each) / T::MIN_WORK).max(1);
-    cap.min(batches).min(by_work).max(1)
+    let work = batches.saturating_mul(work_each);
+    let by_work = (work / T::MIN_WORK).max(1);
+    adjust_split(cap.min(batches).min(by_work).max(1), work, T::MIN_WORK)
 }
 
 // =========================================================
@@ -302,7 +365,13 @@ fn gemm<T: Elem>(a: &[T], b: &[T], m: usize, k: usize, n: usize, cap: usize, out
                 let (tile, r) = rest.split_at_col_mut(wj);
                 rest = r;
                 let fbj = fb.subcols(j0, wj);
-                s.spawn(move || T::mm(tile, fa, fbj));
+                // El llamador ya ocupa una plaza del presupuesto. Calcula el
+                // último mosaico mientras los anteriores siguen en paralelo.
+                if j0 + wj == n {
+                    T::mm(tile, fa, fbj);
+                } else {
+                    s.spawn(move || T::mm(tile, fa, fbj));
+                }
                 j0 += wj;
             }
         } else {
@@ -314,7 +383,11 @@ fn gemm<T: Elem>(a: &[T], b: &[T], m: usize, k: usize, n: usize, cap: usize, out
                 let (tile, r) = rest.split_at_row_mut(hi);
                 rest = r;
                 let fai = fa.subrows(i0, hi);
-                s.spawn(move || T::mm(tile, fai, fb));
+                if i0 + hi == m {
+                    T::mm(tile, fai, fb);
+                } else {
+                    s.spawn(move || T::mm(tile, fai, fb));
+                }
                 i0 += hi;
             }
         }

@@ -393,22 +393,32 @@ impl SiteIc {
     /// `obj[idx]` como el camino rápido de `GetIndex` en la VM: una lista con un `Int` (índices
     /// negativos como siempre), un mapa con una clave de texto (la del sitio, o `idx`). Lo demás
     /// (fuera de rango, clave que falta, otro tipo) no lo hace: `MISS`.
-    pub fn index(&self, obj: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>) -> NPeek {
+    pub fn index<'a>(
+        obj: &SynValue,
+        idx_tag: i64,
+        idx_bits: i64,
+        idx: Option<&SynValue>,
+        site: impl FnOnce() -> Option<&'a SiteIc>,
+    ) -> NPeek {
         match obj {
             SynValue::List(l) if idx_tag == TAG_INT => {
                 let items = l.borrow();
-                match crate::interpreter::resolve_index(idx_bits, items.len()) {
-                    Some(j) => peek_elem(&items, j),
-                    None => NPeek::MISS,
+                // elem ya verifica el límite superior. Sólo un índice negativo necesita el largo.
+                let index = if idx_bits < 0 { idx_bits + items.len() as i64 } else { idx_bits };
+                match usize::try_from(index) {
+                    Ok(j) => peek_elem(&items, j),
+                    Err(_) => NPeek::MISS,
                 }
             }
             SynValue::Map(m) => {
-                let key: &str = match (&self.key, idx) {
+                // Sólo el mapa necesita la caché de claves del sitio.
+                let Some(site) = site() else { return NPeek::MISS };
+                let key: &str = match (&site.key, idx) {
                     (Some(k), _) => k,
                     (None, Some(SynValue::Text(t))) => t,
                     _ => return NPeek::MISS,
                 };
-                match m.borrow().get_cached_key(key, &self.ic) {
+                match m.borrow().get_cached_key(key, &site.ic) {
                     Some(v) => peek(v),
                     None => NPeek::MISS,
                 }
@@ -429,14 +439,14 @@ impl SiteIc {
     }
 }
 
-/// F4.8d2: `get(obj, idx, …)` como `b_get` en lo que hace sin errores: un mapa con una clave de texto
-/// (`to_string` de un texto es el texto) o una lista con un `Int` (negativos desde el final); si no
-/// está, `ABSENT`. Lo demás (otra clave, otra colección: la VM da el resultado o el error), `MISS`.
-///
-/// v0.6.63: un mapa acepta también una clave **entera** (es su texto decimal, como en el
-/// tree-walker: `b_get` hace `to_string()` de la clave). Antes era un `MISS`: el nivel nativo
-/// salía a la VM en cada lectura de un mapa con clave entera (y la unidad se descartaba).
-pub fn get_item(obj: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>, buf: &mut [u8; 20]) -> NPeek {
+/// Mantener el índice entero hasta que el mapa elija su representación.
+enum MapIndex<'a> {
+    Int(i64),
+    Text(&'a str),
+}
+
+/// Una clave ausente devuelve ABSENT. Los tipos no especializados vuelven a la VM.
+pub fn get_item(obj: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>) -> NPeek {
     let absent = NPeek { tag: TAG_ABSENT, bits: 0, ptr: std::ptr::null() };
     match obj {
         SynValue::List(l) if idx_tag == TAG_INT => {
@@ -447,8 +457,13 @@ pub fn get_item(obj: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynVal
             }
         }
         SynValue::Map(m) => {
-            let Some(key) = map_key(idx_tag, idx_bits, idx, buf) else { return NPeek::MISS };
-            match m.borrow().get(key) {
+            let Some(key) = map_key(idx_tag, idx_bits, idx) else { return NPeek::MISS };
+            let map = m.borrow();
+            let found = match key {
+                MapIndex::Int(i) => map.get_int(i),
+                MapIndex::Text(k) => map.get(k),
+            };
+            match found {
                 Some(v) => peek(v),
                 None => absent,
             }
@@ -457,24 +472,14 @@ pub fn get_item(obj: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynVal
     }
 }
 
-/// La clave de un mapa a partir de un índice: el texto del índice.
-///
-/// v0.6.63: un mapa tiene claves de **texto** (`Key(SynText)`, `synmap.rs:41`): un índice entero
-/// es su texto decimal (`m[1]` y `m["1"]` son la misma clave), que es lo mismo que hace el
-/// tree-walker (`b_get` y `set_leaf_index` hacen `to_string()` de la clave). El entero se escribe
-/// en `buf` (la pila del que llama) y la clave se presta de ahí: sin reservar memoria y sin
-/// cambiar el tamaño del valor de retorno.
-///
-/// Lo que no es texto ni entero (un float, un valor con caja) sale a la VM, que lo resuelve como
-/// siempre: su `Display` necesita memoria propia y el nivel nativo no la pide.
-fn map_key<'a>(tag: i64, bits: i64, idx: Option<&'a SynValue>, buf: &'a mut [u8; 20]) -> Option<&'a str> {
+fn map_key(tag: i64, bits: i64, idx: Option<&SynValue>) -> Option<MapIndex<'_>> {
     match idx {
-        Some(SynValue::Text(t)) => Some(t.as_str()),
+        Some(SynValue::Text(t)) => Some(MapIndex::Text(t.as_str())),
         Some(_) => None,
         None => match tag {
-            TAG_INT => Some(crate::interpreter::int_digits(bits, buf)),
-            TAG_BOOL => Some(if bits != 0 { "true" } else { "false" }),
-            TAG_NOTHING => Some("nothing"),
+            TAG_INT => Some(MapIndex::Int(bits)),
+            TAG_BOOL => Some(MapIndex::Text(if bits != 0 { "true" } else { "false" })),
+            TAG_NOTHING => Some(MapIndex::Text("nothing")),
             _ => None,
         },
     }
@@ -491,21 +496,21 @@ pub fn list_body(v: &SynValue) -> Option<(*const ListRef, usize)> {
 
 /// El elemento `i` de una lista (la vuelta de un `each`); `MISS` si ya no está.
 pub fn list_elem(l: &ListRef, i: i64) -> NPeek {
-    let items = l.borrow();
-    match usize::try_from(i).ok().filter(|j| *j < items.len()) {
-        Some(j) => peek_elem(&items, j),
-        None => NPeek::MISS,
+    match usize::try_from(i) {
+        Ok(j) => peek_elem(&l.borrow(), j),
+        Err(_) => NPeek::MISS,
     }
 }
 
-/// F4.8e: el elemento `j` (que existe) como lo ve el código nativo: un número sin caja, sus bits; un
+/// F4.8e: el elemento `j` como lo ve el código nativo: un número sin caja, sus bits; un
 /// valor, `peek` (con caja, la dirección donde vive en la lista).
-#[inline]
+#[inline(always)]
 fn peek_elem(items: &crate::synlist::SynList, j: usize) -> NPeek {
     use crate::synlist::Elem;
     match items.elem(j) {
         Some(Elem::Value(v)) => peek(v),
         Some(Elem::Int(x)) => NPeek { tag: TAG_INT, bits: x, ptr: std::ptr::null() },
+        Some(Elem::Bool(b)) => NPeek { tag: TAG_BOOL, bits: i64::from(b), ptr: std::ptr::null() },
         Some(Elem::Float(f)) => NPeek { tag: TAG_FLOAT, bits: f.to_bits() as i64, ptr: std::ptr::null() },
         None => NPeek::MISS,
     }
@@ -566,17 +571,17 @@ pub fn path_root(slot: &mut SynValue) -> bool {
 ///
 /// v0.6.63: el texto del índice puede ser el **decimal de un entero** (la clave de un mapa es
 /// texto); antes, un índice entero en un mapa era `None` y el nivel nativo salía a la VM.
-fn path_key<'a>(site: &'a SiteIc, tag: i64, bits: i64, idx: Option<&'a SynValue>, buf: &'a mut [u8; 20]) -> Option<&'a str> {
+fn path_key<'a>(site: &'a SiteIc, tag: i64, bits: i64, idx: Option<&'a SynValue>) -> Option<MapIndex<'a>> {
     match &site.key {
-        Some(k) => Some(&**k),
-        None => map_key(tag, bits, idx, buf),
+        Some(k) => Some(MapIndex::Text(k)),
+        None => map_key(tag, bits, idx),
     }
 }
 
 /// `PathStep`: el lugar de adentro de `parent` (una lista con un `Int` en rango, o un mapa que no es
 /// de un módulo con la clave puesta), único (`make_unique`); su dirección. Vale hasta la próxima
 /// escritura del mismo contenedor.
-pub fn path_step(parent: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>, site: &SiteIc, buf: &mut [u8; 20]) -> Option<*mut SynValue> {
+pub fn path_step(parent: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>, site: &SiteIc) -> Option<*mut SynValue> {
     match parent {
         SynValue::List(l) if idx_tag == TAG_INT => {
             // (Entrar a un elemento para escribir adentro: sólo en una lista de valores; una sin caja
@@ -592,10 +597,15 @@ pub fn path_step(parent: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&Sy
             Some(std::ptr::from_mut(s))
         }
         // v0.6.63: el índice de un mapa puede ser un entero (su texto decimal es la clave).
-        SynValue::Map(m) if crate::interpreter::module_env_of_map(m).is_none() => {
-            let key = path_key(site, idx_tag, idx_bits, idx, buf)?;
+        SynValue::Map(m) if crate::interpreter::module_env_of_map(m).is_none()
+            && !crate::interpreter::is_trusted_view_map(m) => {
+            let key = path_key(site, idx_tag, idx_bits, idx)?;
             let mut b = m.borrow_mut();
-            let s = if site.prop { b.get_cached_mut(key, &site.ic) } else { b.get_cached_key_mut(key, &site.ic) }?;
+            let s = match key {
+                MapIndex::Int(i) => b.get_int_mut(i),
+                MapIndex::Text(k) if site.prop => b.get_cached_mut(k, &site.ic),
+                MapIndex::Text(k) => b.get_cached_key_mut(k, &site.ic),
+            }?;
             crate::interpreter::make_unique(s);
             Some(std::ptr::from_mut(s))
         }
@@ -605,7 +615,7 @@ pub fn path_step(parent: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&Sy
 
 /// `PathSet` (la hoja): en una lista con un `Int` en rango, o en un mapa que no es de un módulo con
 /// la clave ya puesta, `v` reemplaza lo que había.
-pub fn path_set(parent: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>, site: &SiteIc, v: SynValue, buf: &mut [u8; 20]) -> bool {
+pub fn path_set(parent: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&SynValue>, site: &SiteIc, v: SynValue) -> bool {
     match parent {
         SynValue::List(l) if idx_tag == TAG_INT => {
             let mut items = l.borrow_mut();
@@ -618,9 +628,17 @@ pub fn path_set(parent: &SynValue, idx_tag: i64, idx_bits: i64, idx: Option<&Syn
             }
         }
         // v0.6.63: el índice de un mapa puede ser un entero (su texto decimal es la clave).
-        SynValue::Map(m) if crate::interpreter::module_env_of_map(m).is_none() => {
-            let Some(key) = path_key(site, idx_tag, idx_bits, idx, buf) else { return false };
+        SynValue::Map(m) if crate::interpreter::module_env_of_map(m).is_none()
+            && !crate::interpreter::is_trusted_view_map(m) => {
+            let Some(key) = path_key(site, idx_tag, idx_bits, idx) else { return false };
             let mut b = m.borrow_mut();
+            let key = match key {
+                MapIndex::Int(i) => {
+                    b.set_int(i, v);
+                    return true;
+                }
+                MapIndex::Text(k) => k,
+            };
             let s = if site.prop { b.get_cached_mut(key, &site.ic) } else { b.get_cached_key_mut(key, &site.ic) };
             match s {
                 Some(s) => *s = v,
@@ -648,6 +666,9 @@ pub fn same_list(a: &SynValue, b: &SynValue) -> bool {
 }
 
 /// Ver `same_list`: la raíz es una lista.
+// Mantener la comprobación y el push dentro del adaptador nativo. Al separar
+// los casos prestado y propio, LLVM dejó de integrarlo en el caso frecuente.
+#[inline(always)]
 pub fn append_push(root: &mut SynValue, item: SynValue) -> bool {
     if !matches!(root, SynValue::List(_)) {
         return false;
@@ -869,5 +890,151 @@ pub fn stats() -> NativeStats {
         deopts: DEOPTS.load(Ordering::Relaxed),
         osr: OSR.load(Ordering::Relaxed),
         foreign: FOREIGN.load(Ordering::Relaxed),
+    }
+}
+
+/// Process totals for the internal performance runner. No program data is collected.
+#[cfg(feature = "perf-diagnostics")]
+pub mod diagnostics {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::Instant;
+
+    // A thread's completed child scopes contribute to its parent only once.
+    // No allocations or locks on the timing path.
+    thread_local! {
+        static CHILDREN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(crate) struct Region {
+        ns: AtomicU64,
+        calls: AtomicU64,
+    }
+
+    pub(crate) struct Scope(&'static Region, Instant, u64, std::marker::PhantomData<*const ()>);
+
+    impl Region {
+        pub(crate) fn enter(&'static self) -> Scope {
+            let previous = CHILDREN.with(|n| n.replace(0));
+            Scope(self, Instant::now(), previous, std::marker::PhantomData)
+        }
+    }
+
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            let elapsed = self.1.elapsed().as_nanos() as u64;
+            let nested = CHILDREN.with(|n| n.replace(self.2.saturating_add(elapsed)));
+            self.0.ns.fetch_add(elapsed.saturating_sub(nested), Relaxed);
+            self.0.calls.fetch_add(1, Relaxed);
+        }
+    }
+
+    macro_rules! regions {
+        ($($id:ident),+) => {
+            $(pub(crate) static $id: Region = Region {
+                ns: AtomicU64::new(0), calls: AtomicU64::new(0),
+            };)+
+
+            pub fn regions() -> BTreeMap<&'static str, BTreeMap<&'static str, u64>> {
+                [$( (stringify!($id), BTreeMap::from([
+                    ("exclusive_ns", $id.ns.load(Relaxed)), ("calls", $id.calls.load(Relaxed)),
+                ])) ),+].into_iter().collect()
+            }
+        };
+    }
+    regions!(VM, TREE, BUILTIN, NATIVE_TASK, NATIVE_LOOP, HOST, COMPILE, REDUCE, MATMUL, MAP, ARRAY_OP, FUSED_SUB_DIV, FUSED_SUB_EXP, WIDEN);
+
+    static F32_ELEMENTS: AtomicU64 = AtomicU64::new(0);
+    static F32_COPIES: AtomicU64 = AtomicU64::new(0);
+
+    pub(crate) fn widen(len: usize) {
+        F32_ELEMENTS.fetch_add(len as u64, Relaxed);
+        F32_COPIES.fetch_add(1, Relaxed);
+    }
+
+    static VECTOR_BYTES: AtomicU64 = AtomicU64::new(0);
+    static VECTORS: AtomicU64 = AtomicU64::new(0);
+
+    pub(crate) fn reduction_vectors(count: usize, elements: usize) {
+        VECTORS.fetch_add(count as u64, Relaxed);
+        VECTOR_BYTES.fetch_add(elements as u64 * 8, Relaxed);
+    }
+
+    pub fn copies() -> BTreeMap<&'static str, u64> {
+        let elements = F32_ELEMENTS.load(Relaxed);
+        BTreeMap::from([
+            ("f32_to_f64_arrays", F32_COPIES.load(Relaxed)),
+            ("source_bytes", elements * 4),
+            ("reduction_vectors", VECTORS.load(Relaxed)),
+            ("reduction_vector_bytes", VECTOR_BYTES.load(Relaxed)),
+            ("materialized_bytes", elements * 8),
+        ])
+    }
+
+    static TASKS: AtomicU64 = AtomicU64::new(0);
+    static LOOPS: AtomicU64 = AtomicU64::new(0);
+    static REJECTED: AtomicU64 = AtomicU64::new(0);
+    static BACKEND: AtomicU64 = AtomicU64::new(0);
+    static MISSES: AtomicU64 = AtomicU64::new(0);
+    static CODE_BYTES: AtomicU64 = AtomicU64::new(0);
+
+    /// Tamaño emitido por el backend para unidades finalizadas, sin páginas ni metadatos.
+    pub fn record_code_bytes(bytes: usize) {
+        CODE_BYTES.fetch_add(bytes as u64, Relaxed);
+    }
+
+    static BUILD_NS: AtomicU64 = AtomicU64::new(0);
+
+    pub(crate) fn attempt(start: Instant, is_loop: bool, accepted: bool) {
+        BUILD_NS.fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
+        let counter = if is_loop { &LOOPS } else { &TASKS };
+        counter.fetch_add(1, Relaxed);
+        if !accepted {
+            REJECTED.fetch_add(1, Relaxed);
+        }
+    }
+
+    pub(crate) fn backend_rejection() {
+        BACKEND.fetch_add(1, Relaxed);
+    }
+
+    pub(crate) fn guard_miss() {
+        MISSES.fetch_add(1, Relaxed);
+    }
+
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    static SITES: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
+
+    pub(crate) fn unsupported(kind: &str, ins: impl std::fmt::Debug) {
+        // Like vm-profile, retain only the opcode, never its operands.
+        let debug = format!("{ins:?}");
+        let opcode = debug.split([' ', '(', '{']).next().unwrap_or("unknown");
+        record_site(format!("{kind}.{opcode}"));
+    }
+
+    pub fn backend_stage(stage: &'static str) {
+        record_site(format!("backend.{stage}"));
+    }
+
+    pub(crate) fn record_site(key: String) {
+        if let Ok(mut sites) = SITES.lock() {
+            *sites.entry(key).or_default() += 1;
+        }
+    }
+
+    pub fn sites() -> BTreeMap<String, u64> {
+        SITES.lock().map(|sites| sites.clone()).unwrap_or_default()
+    }
+
+    pub fn snapshot() -> std::collections::BTreeMap<&'static str, u64> {
+        let s = super::stats();
+        [
+            ("units", s.units), ("entries", s.entries), ("deopts", s.deopts),
+            ("osr", s.osr), ("foreign", s.foreign), ("task_attempts", TASKS.load(Relaxed)),
+            ("loop_attempts", LOOPS.load(Relaxed)), ("rejected", REJECTED.load(Relaxed)),
+            ("backend_rejected", BACKEND.load(Relaxed)), ("osr_guard_misses", MISSES.load(Relaxed)),
+            ("build_ns", BUILD_NS.load(Relaxed)), ("code_bytes", CODE_BYTES.load(Relaxed)),
+        ].into_iter().collect()
     }
 }

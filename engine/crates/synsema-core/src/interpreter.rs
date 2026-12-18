@@ -492,6 +492,12 @@ pub type CallArgs = Vec<(Option<String>, SynValue)>;
 pub type BuiltinFn =
     Rc<dyn Fn(&mut Interpreter, &[SynValue], &SourceLocation) -> Result<SynValue, Control>>;
 
+thread_local! {
+    // El host puede registrar otra función con el mismo nombre. La VM
+    // sólo fusiona la implementación del motor, identificada por su Rc.
+    static EXP_BUILTIN: BuiltinFn = Rc::new(|_i, a, _l| crate::math::exp(a));
+}
+
 /// T5 (ronda 8) — envuelve un builtin que PARSEA entrada externa con su variante **total**: con
 /// un argumento de más, el último es el valor de reemplazo y el builtin no lanza.
 ///
@@ -1202,7 +1208,7 @@ pub(crate) fn set_leaf_index(
 ) -> Result<SynValue, Control> {
     match obj {
         SynValue::List(l) => {
-            let mut b = list_values_mut(&l);
+            let mut b = l.borrow_mut();
             let len = b.len() as i64;
             let given = num_to_i64(idx)?;
             let mut i = given;
@@ -1216,7 +1222,7 @@ pub(crate) fn set_leaf_index(
                     target_loc,
                 ));
             }
-            b[i as usize] = value.clone();
+            b.set(i as usize, value.clone());
             Ok(value)
         }
         SynValue::Map(m) => {
@@ -3688,6 +3694,8 @@ impl Interpreter {
         args: &[SynValue],
         loc: &SourceLocation,
     ) -> Result<SynValue, Control> {
+        #[cfg(feature = "perf-diagnostics")]
+        let _region = crate::native_tier::diagnostics::BUILTIN.enter();
         let r = if self.labels {
             // M2 (ronda 2): el escritor del audit tiene que saber si la rama es privada. Con un guard
             // (ronda 3, B2): un pánico dentro del builtin no deja el flag prendido en el hilo.
@@ -5864,7 +5872,7 @@ impl Interpreter {
         self.register("hypot", 2, Rc::new(|_i, a, _l| crate::math::hypot(a)));
         self.register("pow", 2, Rc::new(|_i, a, _l| crate::math::pow(a)));
         // exp / log
-        self.register("exp", 1, Rc::new(|_i, a, _l| crate::math::exp(a)));
+        self.register("exp", 1, EXP_BUILTIN.with(Rc::clone));
         self.register("ln", 1, Rc::new(|_i, a, _l| crate::math::ln(a)));
         self.register("log10", 1, Rc::new(|_i, a, _l| crate::math::log10(a)));
         self.register("log2", 1, Rc::new(|_i, a, _l| crate::math::log2(a)));
@@ -5979,11 +5987,14 @@ impl Interpreter {
         // `count_missing(xs)` los que faltan.
         self.register("count", -1, Rc::new(|_i, a, _l| match a.first() {
             None => crate::tabular::aggregator("count", a),
-            Some(SynValue::List(l)) => Ok(syn_int(list_values(&l).iter().filter(|v| !matches!(v, SynValue::Nothing)).count() as i64)),
+            Some(SynValue::List(l)) => {
+                let items = l.borrow();
+                Ok(syn_int((items.len() - items.missing_count()) as i64))
+            }
             Some(other) => Err(err(format!("count(values) counts the present values of a list, got {}; count() alone is the summarize aggregate", other.type_name()))),
         }));
         self.register("count_missing", 1, Rc::new(|_i, a, _l| match nth(a, 0)? {
-            SynValue::List(l) => Ok(syn_int(list_values(&l).iter().filter(|v| matches!(v, SynValue::Nothing)).count() as i64)),
+            SynValue::List(l) => Ok(syn_int(l.borrow().missing_count() as i64)),
             other => Err(err(format!("count_missing(values) needs a list, got {}", other.type_name()))),
         }));
         for kind in ["sum", "mean", "min", "max", "median", "first", "n_unique"] {
@@ -6552,6 +6563,8 @@ impl Interpreter {
         stmts: &[Node],
         env: &Rc<RefCell<Environment>>,
     ) -> Result<SynValue, Control> {
+        #[cfg(feature = "perf-diagnostics")]
+        let _region = crate::native_tier::diagnostics::TREE.enter();
         let mut result = SynValue::Nothing;
         for (idx, s) in stmts.iter().enumerate() {
             // Cancelación cooperativa: un `load` relajado por statement (despreciable
@@ -8782,15 +8795,9 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
             // en `==`, comparar un decimal con un float es error. Sólo el par que se compara: en
             // `"a" in ["a", 1.5, 1d]` nunca se junta un decimal con un float.
             if let SynValue::List(items) = &right {
-                let mut found = false;
-                for x in list_values(&items).iter() {
-                    let eq = crate::tabular::strict_equals(&left, x)
-                        .map_err(|_| err_at(format!("`{}`: {}", op, crate::number::MIX_DECIMAL_FLOAT), loc))?;
-                    if eq {
-                        found = true;
-                        break;
-                    }
-                }
+                let found = items.borrow().try_position(|x| crate::tabular::strict_equals(&left, x))
+                    .map_err(|_| err_at(format!("`{}`: {}", op, crate::number::MIX_DECIMAL_FLOAT), loc))?
+                    .is_some();
                 return Ok(syn_bool(if op == BinOp::In { found } else { !found }));
             }
             let found = self.b_contains(&[right, left], loc)?.is_truthy();
@@ -8821,8 +8828,16 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
                         None => {}
                     }
                 }
-                match &left {
-                    SynValue::Text(l) => return Ok(syn_text(format!("{}{}", l, right))),
+                match left {
+                    SynValue::Text(mut text) => {
+                        // Reutiliza el acumulador para escalares. Los huecos también admiten
+                        // valores que la concatenación común rechaza, como nothing.
+                        if !text_add_piece(&mut text, &right) {
+                            use std::fmt::Write;
+                            let _ = write!(text, "{}", right);
+                        }
+                        return Ok(SynValue::Text(text));
+                    }
                     // v0.6.44 (auditoría A2): después de un hueco con un secret lo acumulado es un
                     // secret, y el hueco siguiente es igual de template: su texto, como sin secret.
                     // Lo demás (sellado, bytes no UTF-8) lo decide `secret_concat`.
@@ -8834,6 +8849,46 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
         } else {
             op
         };
+        // Dos números no requieren probar concatenaciones, arrays ni tipos temporales.
+        // Aritmética — por el camino FALIBLE: mezclar Decimal con Float es un error
+        // claro. Int/Big mezclan libremente con ambos.
+        if let (SynValue::Number(a), SynValue::Number(b)) = (&left, &right) {
+            match op {
+                BinOp::Add => return a.checked_add(b).map(syn_number).map_err(|e| err_at(e, loc)),
+                BinOp::Sub => return a.checked_sub(b).map(syn_number).map_err(|e| err_at(e, loc)),
+                BinOp::Mul => return a.checked_mul(b).map(syn_number).map_err(|e| err_at(e, loc)),
+                BinOp::Div => {
+                    if Number::mixes_decimal_float(a, b) {
+                        return Err(err_at(MIX_DECIMAL_FLOAT, loc));
+                    }
+                    if b.is_zero() {
+                        return Err(err_at("Division by zero", loc));
+                    }
+                    return Ok(syn_number(a.div(b)));
+                }
+                BinOp::Mod => {
+                    return match a.checked_modulo(b) {
+                        Err(e) => Err(err_at(e, loc)),
+                        Ok(Some(n)) => Ok(syn_number(n)),
+                        Ok(None) => Err(err_at("Modulo by zero", loc)),
+                    }
+                }
+                BinOp::FloorDiv => {
+                    return match a.checked_floor_div(b) {
+                        Err(e) => Err(err_at(e, loc)),
+                        Ok(Some(n)) => Ok(syn_number(n)),
+                        Ok(None) => Err(err_at("Division by zero", loc)),
+                    }
+                }
+                BinOp::Pow => {
+                    if a.is_zero() && b.is_negative() {
+                        return Err(err_at("Zero cannot be raised to a negative power", loc));
+                    }
+                    return a.checked_pow(b).map(syn_number).map_err(|e| err_at(e, loc));
+                }
+                _ => {}
+            }
+        }
         // Concatenación de texto: un operando texto coerciona al otro si es un escalar
         // (número, bool). `nothing`, listas, mapas y bytes son error (v0.6.29): pegarlos
         // en silencio daba "xnothing" o un repr que nadie quería.
@@ -8881,15 +8936,15 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
                 return Ok(syn_bytes(v));
             }
             if let (SynValue::List(l), SynValue::List(r)) = (&left, &right) {
-                let mut v = l.borrow().to_vec();
-                v.extend(list_values(&r).iter().cloned());
-                return Ok(syn_list(v));
+                let mut v = l.borrow().clone();
+                v.extend_list(&r.borrow());
+                return Ok(crate::types::syn_list_of(v));
             }
         }
         // Aritmética complex (Batch 4): si alguno es Complex y ambos coercionan a
         // complex64 (Number→real, promoción). Va DESPUÉS de los concats de Text/List/Bytes
-        // (un `Complex + Text` sigue siendo concat de texto vía Display) y ANTES del camino
-        // de Number (G2: el tower no se perturba). Sólo +,-,*,/,**; otros ops caen al error.
+        // (un `Complex + Text` sigue siendo concat de texto vía Display).
+        // Sólo +,-,*,/,**; otros ops caen al error.
         if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Pow)
             && (matches!(left, SynValue::Complex(_)) || matches!(right, SynValue::Complex(_)))
         {
@@ -8913,8 +8968,8 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
         }
         // Aritmética vectorizada de arrays (Batch 5): elementwise + broadcasting, y
         // array⊕scalar. `*` es ELEMENTWISE (Hadamard), NO producto matricial (eso es
-        // matmul/dot). Va DESPUÉS de los concats de Text/List/Bytes y de la rama Complex,
-        // y ANTES del camino Number (G2: el tower no se perturba). `array_binop` devuelve
+        // matmul/dot). Va DESPUÉS de los concats de Text/List/Bytes y de la rama Complex
+        // para operandos con al menos un array. `array_binop` devuelve
         // none si ningún operando es array → sigue al camino normal. El chequeo de array va acá y no
         // sólo adentro: si LLVM no inlinea `array_binop` (rustc 1.99), cada suma pagaba la llamada.
         if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Pow | BinOp::FloorDiv | BinOp::Mod)
@@ -8928,45 +8983,6 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
         if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) {
             if let Some(r) = crate::temporal::binop(&left, op.as_str(), &right) {
                 return r;
-            }
-        }
-        // Aritmética — por el camino FALIBLE: mezclar Decimal con Float es un error
-        // claro. Int/Big mezclan libremente con ambos.
-        if let (SynValue::Number(a), SynValue::Number(b)) = (&left, &right) {
-            match op {
-                BinOp::Add => return a.checked_add(b).map(syn_number).map_err(|e| err_at(e, loc)),
-                BinOp::Sub => return a.checked_sub(b).map(syn_number).map_err(|e| err_at(e, loc)),
-                BinOp::Mul => return a.checked_mul(b).map(syn_number).map_err(|e| err_at(e, loc)),
-                BinOp::Div => {
-                    if Number::mixes_decimal_float(a, b) {
-                        return Err(err_at(MIX_DECIMAL_FLOAT, loc));
-                    }
-                    if b.is_zero() {
-                        return Err(err_at("Division by zero", loc));
-                    }
-                    return Ok(syn_number(a.div(b)));
-                }
-                BinOp::Mod => {
-                    return match a.checked_modulo(b) {
-                        Err(e) => Err(err_at(e, loc)),
-                        Ok(Some(n)) => Ok(syn_number(n)),
-                        Ok(None) => Err(err_at("Modulo by zero", loc)),
-                    }
-                }
-                BinOp::FloorDiv => {
-                    return match a.checked_floor_div(b) {
-                        Err(e) => Err(err_at(e, loc)),
-                        Ok(Some(n)) => Ok(syn_number(n)),
-                        Ok(None) => Err(err_at("Division by zero", loc)),
-                    }
-                }
-                BinOp::Pow => {
-                    if a.is_zero() && b.is_negative() {
-                        return Err(err_at("Zero cannot be raised to a negative power", loc));
-                    }
-                    return a.checked_pow(b).map(syn_number).map_err(|e| err_at(e, loc));
-                }
-                _ => {}
             }
         }
         // Comparación de igualdad. `==`/`!=` dan error al comparar un decimal con un float,
@@ -9294,10 +9310,10 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
         let r = match &obj {
             // Índices negativos cuentan desde el final (v0.6.29): `xs[-1]`.
             SynValue::List(l) => {
-                let items = list_values(&l);
                 let i = num_to_i64(&idx)?;
-                match resolve_index(i, items.len()) {
-                    Some(j) => Ok(items[j].clone()),
+                let items = l.borrow();
+                match resolve_index(i, items.len()).and_then(|j| items.get(j)) {
+                    Some(value) => Ok(value),
                     None => Err(err_at(
                         format!("Index {} out of bounds (list length {})", i, items.len()),
                         loc,
@@ -9317,7 +9333,8 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
                 }
             }
             SynValue::Map(m) => {
-                let key = idx.to_string();
+                let mut buf = itoa::Buffer::new();
+                let key = key_str(&idx, &mut buf);
                 match m.borrow().get(&key) {
                     Some(v) => Ok(v.clone()),
                     None => Err(err_at(format!("Map has no key '{}'", key), loc)),
@@ -9326,7 +9343,8 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
             // v0.6.51: un valor del servidor (`render`, `respond`, `ok`…) se lee como el mapa que
             // dice ser: `r["body"]` es `r.body`.
             SynValue::Server(s) => {
-                let key = idx.to_string();
+                let mut buf = itoa::Buffer::new();
+                let key = key_str(&idx, &mut buf);
                 s.get_field(&key).ok_or_else(|| err_at(format!("Map has no key '{}'", key), loc))
             }
             // `b[i]` → entero (valor del byte 0..=255); negativos desde el final.
@@ -9607,14 +9625,18 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
                 (SynValue::List(rc), Op::Append) => rc.borrow_mut().push(args.into_iter().next().unwrap()),
                 (SynValue::List(rc), Op::Concat) => {
                     if let Some(SynValue::List(r)) = args.first() {
-                        let extra = r.borrow().to_vec();
-                        list_values_mut(rc).extend(extra);
+                        if crate::types::ListRef::ptr_eq(rc, r) {
+                            let copy = r.borrow().clone();
+                            rc.borrow_mut().extend_list(&copy);
+                        } else {
+                            rc.borrow_mut().extend_list(&r.borrow());
+                        }
                     }
                 }
                 (SynValue::List(rc), Op::Insert) => {
                     let mut it = args.into_iter();
                     let (i, v) = (it.next().unwrap(), it.next().unwrap());
-                    let mut items = list_values_mut(&rc);
+                    let mut items = rc.borrow_mut();
                     let j = insert_position(&i, items.len()).map_err(|e| err_at(e, &loc))?;
                     items.insert(j, v);
                 }
@@ -9713,11 +9735,13 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
                         f(&mut items[j])
                     }
                     SynValue::Map(m) => {
+                        let mut buf = itoa::Buffer::new();
+                        let key = key_str(&idx, &mut buf);
                         if let Some(menv) = module_env_of_map(m) {
-                            package_export_guard(&menv, &idx.to_string(), self.cur_pkg, loc)?;
+                            package_export_guard(&menv, &key, self.cur_pkg, loc)?;
                         }
                         let mut map = m.borrow_mut();
-                        let slot = map.get_mut(&idx.to_string()).ok_or_else(lost)?;
+                        let slot = map.get_mut(&key).ok_or_else(lost)?;
                         make_unique(slot);
                         f(slot)
                     }
@@ -11042,10 +11066,10 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
     fn b_insert(&mut self, args: &[SynValue], loc: &SourceLocation) -> Result<SynValue, Control> {
         match nth(args, 0)? {
             SynValue::List(l) => {
-                let mut v = l.borrow().to_vec();
-                let j = insert_position(nth(args, 1)?, v.len()).map_err(|e| err_at(e, loc))?;
+                let j = insert_position(nth(args, 1)?, l.borrow().len()).map_err(|e| err_at(e, loc))?;
+                let mut v = l.borrow().clone();
                 v.insert(j, nth(args, 2)?.clone());
-                Ok(syn_list(v))
+                Ok(crate::types::syn_list_of(v))
             }
             other => Err(err_at(format!("insert(list, position, value): the first argument is {}, not a list", other.type_name()), loc)),
         }
@@ -11063,20 +11087,21 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
             // (a su `Display`). Antes cada llamada hacía `to_string()` y reservaba memoria,
             // aunque la clave ya fuera texto: en un bucle de conteo son una reserva por vuelta.
             SynValue::Map(m) => {
+                let mut buf = itoa::Buffer::new();
                 if let SynValue::Number(Number::Int(i)) = &args[1] {
-                    let mut buf = [0u8; 20];
-                    return Ok(m.borrow().get(int_digits(*i, &mut buf)).cloned().unwrap_or(default));
+                    return Ok(m.borrow().get_int(*i).cloned().unwrap_or(default));
                 }
-                let key = key_str(&args[1]);
+                let key = key_str(&args[1], &mut buf);
                 Ok(m.borrow().get(key.as_ref()).cloned().unwrap_or(default))
             }
             SynValue::List(l) => {
                 let i = num_to_i64(&args[1])?;
-                let items = list_values(&l);
-                Ok(resolve_index(i, items.len()).map(|j| items[j].clone()).unwrap_or(default))
+                let items = l.borrow();
+                Ok(resolve_index(i, items.len()).and_then(|j| items.get(j)).unwrap_or(default))
             }
             SynValue::Server(sv) => {
-                let key = key_str(&args[1]);
+                let mut buf = itoa::Buffer::new();
+                let key = key_str(&args[1], &mut buf);
                 Ok(sv.get_field(key.as_ref()).unwrap_or(default))
             }
             other => Err(err(format!("get() reads a map or a list, got {}", other.type_name()))),
@@ -11208,12 +11233,9 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
         match collection {
             SynValue::List(l) => {
                 // Como `in`: un decimal contra un float es el error de `==`, no un "distinto".
-                for e in list_values(&l).iter() {
-                    if crate::tabular::strict_equals(e, item).map_err(|_| err(format!("contains: {}", MIX_DECIMAL_FLOAT)))? {
-                        return Ok(syn_bool(true));
-                    }
-                }
-                Ok(syn_bool(false))
+                let pos = l.borrow().try_position(|e| crate::tabular::strict_equals(e, item))
+                    .map_err(|_| err(format!("contains: {}", MIX_DECIMAL_FLOAT)))?;
+                Ok(syn_bool(pos.is_some()))
             }
             SynValue::Text(s) => Ok(syn_bool(s.contains(&raw_str(item)))),
             SynValue::Map(m) => Ok(syn_bool(m.borrow().contains_key(&raw_str(item)))),
@@ -11265,7 +11287,23 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
             // Las mismas reglas que `+` con texto: texto, números y bools se pegan; `nothing`,
             // listas, mapas y bytes son error (pegarlos daba "a,nothing").
             SynValue::List(l) => {
-                let items = list_values(&l);
+                let list = l.borrow();
+                let Some(items) = list.as_values() else {
+                    // Los tipos compactos siempre son válidos y no tienen textos que medir.
+                    use std::fmt::Write;
+                    let mut out = String::with_capacity(sep.len() * list.len().saturating_sub(1));
+                    for (i, value) in list.iter_owned().enumerate() {
+                        if i > 0 {
+                            out.push_str(&sep);
+                        }
+                        if let SynValue::Number(Number::Int(n)) = value {
+                            out.push_str(itoa::Buffer::new().format(n));
+                        } else {
+                            let _ = write!(out, "{}", value);
+                        }
+                    }
+                    return Ok(syn_text(out));
+                };
                 // F4.8g: primero los errores (en orden: el primero que falla) y el largo de los
                 // textos; después un solo `String`, cada parte escrita directo (lo de su `Display`).
                 let mut cap = sep.len() * items.len().saturating_sub(1);
@@ -11551,9 +11589,9 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
         let end = if args.len() > 2 { Some(num_to_i64(&args[2])?) } else { None };
         match coll {
             SynValue::List(l) => {
-                let items = list_values(&l);
+                let items = l.borrow();
                 let (s, e) = py_slice_range(items.len(), start, end);
-                Ok(syn_list(items[s..e].to_vec()))
+                Ok(crate::types::syn_list_of(items.slice(s, e)))
             }
             SynValue::Text(t) => {
                 let chars: Vec<char> = t.chars().collect();
@@ -12087,10 +12125,13 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
         let (func, l) = self.dual_fn_rc(args, "apply")?;
         let n = l.borrow().len();
         self.with_lambda(&func, |it, lc| {
-            // F4.8e: los resultados en una lista que toma la forma de lo que llega (sin caja si son
-            // todos enteros o todos floats).
-            let mut out = SynList::with_capacity(n);
-            for i in 0..n {
+            if n == 0 {
+                return Ok(syn_list(Vec::new()));
+            }
+            let first = lc.item(it, &l, 0, loc)?;
+            let mut out = SynList::for_first(&first, n);
+            out.push(first);
+            for i in 1..n {
                 out.push(lc.item(it, &l, i, loc)?);
             }
             Ok(crate::types::syn_list_of(out))
@@ -12498,9 +12539,9 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
         let (func, l) = self.dual_fn_rc(args, "transform")?;
         let pred = args.get(2).cloned();
         let n = l.borrow().len();
-        let mut out = Vec::with_capacity(n);
+        let mut out = SynList::new();
         for i in 0..n {
-            let item = list_values(&l)[i].clone();
+            let item = l.borrow().get(i).expect("índice dentro de la lista");
             let should = match &pred {
                 Some(p) => {
                     let r = self.call_fast(p, &mut [item.clone()], loc)?;
@@ -12517,7 +12558,7 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
                 out.push(item);
             }
         }
-        Ok(syn_list(out))
+        Ok(crate::types::syn_list_of(out))
     }
 
     fn b_reduce(&mut self, args: &[SynValue], loc: &SourceLocation) -> Result<SynValue, Control> {
@@ -12592,6 +12633,14 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
                     v.reverse();
                 }
                 return Ok(crate::types::syn_list_of(SynList::from_ints(v)));
+            }
+            if let Some(v) = b.as_bools() {
+                let mut v = v.to_vec();
+                v.sort_unstable();
+                if desc {
+                    v.reverse();
+                }
+                return Ok(crate::types::syn_list_of(SynList::from_bools(v)));
             }
             if let Some(v) = b.as_floats() {
                 let mut v = v.to_vec();
@@ -12696,15 +12745,21 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
         if matches!(nth(args, 0)?, SynValue::Array(_)) {
             return crate::arrays::flatten(args);
         }
-        let items = self.list_arg(nth(args, 0)?, "flatten")?;
-        let mut out = Vec::new();
-        for item in items {
-            match &item {
-                SynValue::List(l) => out.extend(list_values(&l).iter().cloned()),
-                _ => out.push(item),
+        let SynValue::List(list) = nth(args, 0)? else {
+            return Err(err("flatten expects a list"));
+        };
+        let items = list.borrow();
+        let Some(values) = items.as_values() else {
+            return Ok(crate::types::syn_list_of(items.clone()));
+        };
+        let mut out = SynList::new();
+        for item in values {
+            match item {
+                SynValue::List(l) => out.extend_list(&l.borrow()),
+                _ => out.push(item.clone()),
             }
         }
-        Ok(syn_list(out))
+        Ok(crate::types::syn_list_of(out))
     }
 
     fn b_zip_with(&mut self, args: &[SynValue], loc: &SourceLocation) -> Result<SynValue, Control> {
@@ -12726,10 +12781,12 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
     fn b_reverse(&mut self, args: &[SynValue], _loc: &SourceLocation) -> Result<SynValue, Control> {
         match nth(args, 0)? {
             SynValue::Text(s) => Ok(syn_text(s.chars().rev().collect::<String>())),
-            other => {
-                let items = self.list_arg(other, "reverse")?;
-                Ok(syn_list(items.into_iter().rev().collect()))
+            SynValue::List(l) => {
+                let mut items = l.borrow().clone();
+                items.reverse();
+                Ok(crate::types::syn_list_of(items))
             }
+            _ => Err(err("reverse expects a list")),
         }
     }
 
@@ -12795,10 +12852,10 @@ Intent is frozen to prevent prompt injection from expanding the mandate.",
                 i += 1;
             }
         } else {
-            for (i, item) in list_values(&list).iter().enumerate() {
-                if crate::tabular::strict_equals(item, needle).map_err(|_| err(format!("index_of: {}", MIX_DECIMAL_FLOAT)))? {
-                    return Ok(syn_int(i as i64));
-                }
+            let pos = list.borrow().try_position(|item| crate::tabular::strict_equals(item, needle))
+                .map_err(|_| err(format!("index_of: {}", MIX_DECIMAL_FLOAT)))?;
+            if let Some(i) = pos {
+                return Ok(syn_int(i as i64));
             }
         }
         Ok(SynValue::Nothing)
@@ -12847,6 +12904,15 @@ impl Iterator for RangeIter {
     type Item = i64;
     fn next(&mut self) -> Option<i64> {
         let i = self.next?;
+        if self.step == 1 {
+            if i >= self.hi {
+                self.next = None;
+                return None;
+            }
+            // i < hi <= i64::MAX garantiza que el siguiente entero existe.
+            self.next = Some(i + 1);
+            return Some(i);
+        }
         let inside = if self.step > 0 { i < self.hi } else { i > self.hi };
         if !inside {
             self.next = None;
@@ -13925,10 +13991,10 @@ fn raw_str(v: &SynValue) -> String {
 /// La clave de una búsqueda en un mapa: el texto **tal cual**, o el `Display` del valor (un entero
 /// es su texto decimal, y por eso `m[1]` y `m["1"]` son la misma clave).
 ///
-/// v0.6.63: el texto se presta; sólo un valor que no es texto reserva memoria para su clave.
-/// Antes, cada llamada de `get` hacía `to_string()` sobre la clave: una reserva por llamada.
-fn key_str(v: &SynValue) -> std::borrow::Cow<'_, str> {
+/// Presta el texto original o los dígitos decimales del buffer de la llamada.
+fn key_str<'a>(v: &'a SynValue, buf: &'a mut itoa::Buffer) -> std::borrow::Cow<'a, str> {
     match v {
+        SynValue::Number(Number::Int(i)) => std::borrow::Cow::Borrowed(buf.format(*i)),
         SynValue::Text(t) => std::borrow::Cow::Borrowed(t.as_str()),
         other => std::borrow::Cow::Owned(other.to_string()),
     }
@@ -15443,6 +15509,32 @@ print(loopy(4))";
     }
 
     #[test]
+    fn integer_map_keys_preserve_spelling_and_order() {
+        let lines = out(r#"
+let m be {"01": "p", "-0": "z"}
+set m[1] to 1
+set m["1"] to 2
+set m[0] to 3
+set m[-7] to {"hits": 1}
+set m[-7].hits to 9
+set m[9223372036854775807] to 4
+set m[-9223372036854775808] to 5
+print(m[1])
+set m to remove(m, 1)
+set m[1] to 6
+print(keys(m))
+print(items(m)[6].key)
+print(get(m, -7, nothing).hits)
+"#);
+        assert_eq!(lines, vec![
+            "2",
+            r#"["01", "-0", "0", "-7", "9223372036854775807", "-9223372036854775808", "1"]"#,
+            "1",
+            "9",
+        ]);
+    }
+
+    #[test]
     fn apply_with_lambda() {
         assert_eq!(out("print(apply((x) => x * 2, [1, 2, 3]))"), vec!["[2, 4, 6]"]);
     }
@@ -16551,6 +16643,50 @@ fn dual_fn_pick<'a>(args: &'a [SynValue], op: &str) -> Result<(SynValue, &'a Syn
 #[inline(never)]
 fn note_loaded_module(resolved: &str, source: &str, program: &crate::ast::Program) {
     crate::loaded_modules::record(resolved, source, program);
+}
+
+#[cfg(test)]
+mod compact_list_tests {
+    use super::*;
+
+    #[test]
+    fn reads_preserve_compact_storage_until_a_mixed_write() {
+        let mut interpreter = Interpreter::new();
+        let loc = SourceLocation { file: "lists.syn".into(), line: 1, column: 1, offset: 0 };
+        let mut flags = SynList::new();
+        flags.push(syn_bool(false));
+        flags.push(syn_bool(true));
+        for list in [flags, SynList::from_ints(vec![0, 1]), SynList::from_floats(vec![0.0, 1.0])] {
+            let xs = crate::types::syn_list_of(list);
+            let SynValue::List(handle) = &xs else { unreachable!() };
+            let expected = handle.borrow().get(1).unwrap();
+            let Ok(got) = interpreter.b_get(&[xs.clone(), syn_int(-1)], &loc) else { panic!("get") };
+            assert_eq!(got.to_string(), expected.to_string());
+            assert!(matches!(interpreter.b_get(&[xs.clone(), syn_int(2)], &loc), Ok(SynValue::Nothing)));
+            assert!(matches!(interpreter.b_contains(&[xs.clone(), expected.clone()], &loc), Ok(SynValue::Bool(true))));
+            let part = interpreter.b_slice(&[xs.clone(), syn_int(0), syn_int(1)], &loc);
+            assert!(matches!(part, Ok(SynValue::List(l)) if !l.borrow().is_values()));
+            let one = std::slice::from_ref(&xs);
+            let nested = syn_list(vec![xs.clone(), xs.clone()]);
+            for result in [
+                interpreter.b_reverse(one, &loc),
+                interpreter.b_sort(one, &loc),
+                interpreter.b_insert(&[xs.clone(), syn_int(1), expected.clone()], &loc),
+                interpreter.b_flatten(&[nested], &loc),
+            ] {
+                assert!(matches!(result, Ok(SynValue::List(l)) if !l.borrow().is_values()));
+            }
+            assert!(interpreter.b_join(&[xs.clone(), syn_text(",")], &loc).is_ok());
+            assert!(matches!(interpreter.b_index_of(&[xs.clone(), expected.clone()], &loc), Ok(SynValue::Number(Number::Int(1)))));
+            let mut body = handle.borrow_mut();
+            body.set(0, expected);
+            assert!(!body.is_values());
+            assert_eq!(body.missing_count(), 0);
+            body.set(1, SynValue::Nothing);
+            assert!(body.is_values());
+            assert_eq!(body.missing_count(), 1);
+        }
+    }
 }
 
 #[cfg(test)]

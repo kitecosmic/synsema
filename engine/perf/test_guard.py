@@ -12,6 +12,29 @@ from unittest.mock import patch
 import guard
 
 
+class VersionHistoryTest(unittest.TestCase):
+    def test_relative_loss_even_below_the_anchor(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(guard, "HISTORY", guard.Path(tmp)):
+            path = guard.Path(tmp)
+            data = {"meta": {"runner": "first"}, "totals": {"case|jit": 80}, "run": 1}
+            (path / "0.6.9.json").write_text(json.dumps(dict(data, totals={"case|jit": 100})))
+            (path / "0.6.10.json").write_text(json.dumps(data))
+            with contextlib.redirect_stdout(io.StringIO()):
+                result = guard.compare_previous({"case|jit": {"total": 90}}, {"runner": "second"}, 0.3)
+            self.assertEqual(result["version"], "0.6.10")
+            self.assertEqual(result["delta_pct"]["case|jit"], 12.5)
+            self.assertEqual(result["environment_changes"], ["runner"])
+
+    def test_record_does_not_replace_completed_version(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(guard, "HISTORY", guard.Path(tmp)):
+            path = guard.Path(tmp) / "perf.json"
+            path.write_text(json.dumps({"meta": {}, "programs": {"p|vm": {"total": 80}}}))
+            with patch.object(guard, "BASELINE", str(path)):
+                guard.record_version("0.6.10", 1, path)
+                with self.assertRaises(FileExistsError):
+                    guard.record_version("0.6.10", 2, path)
+
+
 class FixedAnchorTest(unittest.TestCase):
     def run_guard(self, total, approved=None, omit=None):
         with tempfile.TemporaryDirectory() as tmp:

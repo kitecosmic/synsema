@@ -1,0 +1,16 @@
+intent: "Measure authenticated loopback requests"
+require serve(18770)
+
+task check_token(token)
+    when token == "local-test"
+        give {"role": "bench"}
+    give nothing
+
+serve on 18770
+    auth with check_token
+    route "GET /compute/:n" requires auth
+        let n be int(params.n)
+        when n < 1 or n > 128
+            give {"error": "range"}
+        let a be ones([n, 256], dtype = "f32")
+        give {"sum": sum(a + a), "rows": n}

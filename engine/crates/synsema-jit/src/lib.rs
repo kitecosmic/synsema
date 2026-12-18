@@ -28,16 +28,34 @@ use synsema_core::native_tier::{self, NUnit, NativeCode, NativeTier};
 /// Cuánto código de máquina puede generar un hilo; después, todo sigue en la VM.
 const MAX_CODE_BYTES: usize = 64 << 20;
 
+/// Cada módulo declara sólo los adaptadores que usan sus funciones.
+/// El identificador se reutiliza al compilar las siguientes unidades.
+#[derive(Default)]
+struct Imports {
+    index: Option<FuncId>,
+    prop: Option<FuncId>,
+    list_body: Option<FuncId>,
+    list_elem: Option<FuncId>,
+    truthy: Option<FuncId>,
+    length: Option<FuncId>,
+    get: Option<FuncId>,
+    konst: Option<FuncId>,
+    index_int: Option<FuncId>,
+    home: Option<FuncId>,
+    home_local: Option<FuncId>,
+    path_root: Option<FuncId>,
+    path_step: Option<FuncId>,
+    path_set: Option<FuncId>,
+    append: Option<FuncId>,
+    append_owned: Option<FuncId>,
+    exec: Option<FuncId>,
+    host_home: Option<FuncId>,
+}
+
 struct Jit {
     module: JITModule,
     deopt: FuncId,
-    /// F4.7b: las lecturas de valores con caja (`index`, `prop`, `list_body`, `list_elem`, `truthy`,
-    /// y `length` de F4.7c).
-    reads: [FuncId; 8],
-    /// F4.8d: las escrituras (`home`, `home_local`, `path_root`, `path_step`, `path_set`, `append`).
-    writes: [FuncId; 6],
-    /// F4.8d2: el host (`exec`, `host_home`).
-    host: [FuncId; 2],
+    imports: Imports,
     bytes: usize,
 }
 
@@ -65,6 +83,7 @@ fn new_jit() -> Option<Jit> {
     let mut jb = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
     jb.symbol("synsema_jit_deopt", abi::synsema_jit_deopt as *const u8);
     jb.symbol("synsema_jit_index", abi::synsema_jit_index as *const u8);
+    jb.symbol("synsema_jit_index_int", abi::synsema_jit_index_int as *const u8);
     jb.symbol("synsema_jit_prop", abi::synsema_jit_prop as *const u8);
     jb.symbol("synsema_jit_list_body", abi::synsema_jit_list_body as *const u8);
     jb.symbol("synsema_jit_list_elem", abi::synsema_jit_list_elem as *const u8);
@@ -77,54 +96,32 @@ fn new_jit() -> Option<Jit> {
     jb.symbol("synsema_jit_path_root", abi::synsema_jit_path_root as *const u8);
     jb.symbol("synsema_jit_path_step", abi::synsema_jit_path_step as *const u8);
     jb.symbol("synsema_jit_path_set", abi::synsema_jit_path_set as *const u8);
+    jb.symbol("synsema_jit_append_owned", abi::synsema_jit_append_owned as *const u8);
     jb.symbol("synsema_jit_append", abi::synsema_jit_append as *const u8);
     jb.symbol("synsema_jit_exec", abi::synsema_jit_exec as *const u8);
     jb.symbol("synsema_jit_host_home", abi::synsema_jit_host_home as *const u8);
     let mut module = JITModule::new(jb);
-    // Todo es una palabra (`i64`): el contexto, los punteros, los valores.
-    let sig_of = |n: usize, ret: bool| {
-        let mut sig = module.make_signature();
-        for _ in 0..n {
-            sig.params.push(AbiParam::new(I64));
-        }
-        if ret {
-            sig.returns.push(AbiParam::new(I64));
-        }
-        sig
-    };
-    let (s_deopt, s_index, s_prop, s_1, s_2) = (sig_of(7, false), sig_of(6, true), sig_of(3, true), sig_of(2, true), sig_of(3, true));
-    let (s_w2, s_w3, s_w6, s_w9, s_w5) = (sig_of(2, true), sig_of(3, true), sig_of(6, true), sig_of(9, true), sig_of(5, true));
-    let deopt = module.declare_function("synsema_jit_deopt", Linkage::Import, &s_deopt).ok()?;
-    let reads = [
-        module.declare_function("synsema_jit_index", Linkage::Import, &s_index).ok()?,
-        module.declare_function("synsema_jit_prop", Linkage::Import, &s_prop).ok()?,
-        module.declare_function("synsema_jit_list_body", Linkage::Import, &s_1).ok()?,
-        module.declare_function("synsema_jit_list_elem", Linkage::Import, &s_2).ok()?,
-        module.declare_function("synsema_jit_truthy", Linkage::Import, &s_1).ok()?,
-        module.declare_function("synsema_jit_length", Linkage::Import, &s_1).ok()?,
-        module.declare_function("synsema_jit_get", Linkage::Import, &s_w5).ok()?,
-        module.declare_function("synsema_jit_const", Linkage::Import, &s_1).ok()?,
-    ];
-    let writes = [
-        module.declare_function("synsema_jit_home", Linkage::Import, &s_w3).ok()?,
-        module.declare_function("synsema_jit_home_local", Linkage::Import, &s_w3).ok()?,
-        module.declare_function("synsema_jit_path_root", Linkage::Import, &s_w2).ok()?,
-        module.declare_function("synsema_jit_path_step", Linkage::Import, &s_w6).ok()?,
-        module.declare_function("synsema_jit_path_set", Linkage::Import, &s_w9).ok()?,
-        module.declare_function("synsema_jit_append", Linkage::Import, &s_w6).ok()?,
-    ];
-    let host = [
-        module.declare_function("synsema_jit_exec", Linkage::Import, &s_w5).ok()?,
-        module.declare_function("synsema_jit_host_home", Linkage::Import, &s_w3).ok()?,
-    ];
-    Some(Jit { module, deopt, reads, writes, host, bytes: 0 })
+    let mut sig = module.make_signature();
+    sig.params.extend([AbiParam::new(I64); 7]);
+    let deopt = module.declare_function("synsema_jit_deopt", Linkage::Import, &sig).ok()?;
+    Some(Jit { module, deopt, imports: Imports::default(), bytes: 0 })
+}
+
+// A failed plan is a normal fallback. Record only fixed stage names.
+#[inline]
+fn rejected<T>(_stage: &'static str) -> Option<T> {
+    #[cfg(feature = "perf-diagnostics")]
+    native_tier::diagnostics::backend_stage(_stage);
+    None
 }
 
 fn compile_in(jit: &mut Jit, unit: &NUnit) -> Option<abi::Compiled> {
     if jit.bytes > MAX_CODE_BYTES {
-        return None;
+        return rejected("code_budget");
     }
-    let mut plans = lower::plan(unit)?;
+    let Some(mut plans) = lower::plan(unit) else {
+        return rejected("plan");
+    };
     let uid = NEXT.fetch_add(1, Ordering::Relaxed);
     let m = &mut jit.module;
     let mut ids = Vec::with_capacity(unit.funcs.len());
@@ -150,22 +147,72 @@ fn compile_in(jit: &mut Jit, unit: &NUnit) -> Option<abi::Compiled> {
         ctx.clear();
         ctx.func.signature = sigs[i].clone();
         let callees: Vec<_> = ids.iter().map(|id| m.declare_func_in_func(*id, &mut ctx.func)).collect();
-        let reads = lower::has_boxed(unit, i, &plans[i]).then(|| {
-            let r = jit.reads.map(|id| m.declare_func_in_func(id, &mut ctx.func));
-            lower::Reads { index: r[0], prop: r[1], list_body: r[2], list_elem: r[3], truthy: r[4], length: r[5], get: r[6], konst: r[7] }
-        });
-        let writes = lower::has_writes(unit, i).then(|| {
-            let w = jit.writes.map(|id| m.declare_func_in_func(id, &mut ctx.func));
-            lower::Writes { home: w[0], home_local: w[1], path_root: w[2], path_step: w[3], path_set: w[4], append: w[5] }
-        });
-        let host = lower::has_foreign(unit, i).then(|| {
-            let x = jit.host.map(|id| m.declare_func_in_func(id, &mut ctx.func));
-            lower::HostFns { exec: x[0], home: x[1] }
-        });
+        let foreign = lower::has_foreign(unit, i);
+        let mut import = |slot: &mut Option<FuncId>, name: &str, arity: usize| {
+            let id = match *slot {
+                Some(id) => id,
+                None => {
+                    let mut sig = m.make_signature();
+                    sig.params.extend((0..arity).map(|_| AbiParam::new(I64)));
+                    sig.returns.push(AbiParam::new(I64));
+                    let id = m.declare_function(name, Linkage::Import, &sig).ok()?;
+                    *slot = Some(id);
+                    id
+                }
+            };
+            Some(m.declare_func_in_func(id, &mut ctx.func))
+        };
+        let imports = &mut jit.imports;
+        let reads = if lower::has_boxed(unit, i, &plans[i]) {
+            Some(lower::Reads {
+                index: import(&mut imports.index, "synsema_jit_index", 6)?,
+                prop: import(&mut imports.prop, "synsema_jit_prop", 3)?,
+                list_body: import(&mut imports.list_body, "synsema_jit_list_body", 2)?,
+                list_elem: import(&mut imports.list_elem, "synsema_jit_list_elem", 3)?,
+                truthy: import(&mut imports.truthy, "synsema_jit_truthy", 2)?,
+                length: import(&mut imports.length, "synsema_jit_length", 2)?,
+                get: import(&mut imports.get, "synsema_jit_get", 5)?,
+                konst: import(&mut imports.konst, "synsema_jit_const", 2)?,
+                index_int: if lower::has_int_index(unit, i, &plans[i]) {
+                    Some(import(&mut imports.index_int, "synsema_jit_index_int", 3)?)
+                } else {
+                    None
+                },
+            })
+        } else {
+            None
+        };
+        let writes = if lower::has_writes(unit, i) {
+            Some(lower::Writes {
+                home: import(&mut imports.home, "synsema_jit_home", 3)?,
+                home_local: import(&mut imports.home_local, "synsema_jit_home_local", 3)?,
+                path_root: import(&mut imports.path_root, "synsema_jit_path_root", 2)?,
+                path_step: import(&mut imports.path_step, "synsema_jit_path_step", 6)?,
+                path_set: import(&mut imports.path_set, "synsema_jit_path_set", 9)?,
+                append: import(&mut imports.append, "synsema_jit_append", 6)?,
+                append_owned: if foreign {
+                    Some(import(&mut imports.append_owned, "synsema_jit_append_owned", 7)?)
+                } else {
+                    None
+                },
+            })
+        } else {
+            None
+        };
+        let host = if foreign {
+            Some(lower::HostFns {
+                exec: import(&mut imports.exec, "synsema_jit_exec", 5)?,
+                home: import(&mut imports.host_home, "synsema_jit_host_home", 3)?,
+            })
+        } else {
+            None
+        };
         let h = lower::Helpers { deopt: m.declare_func_in_func(jit.deopt, &mut ctx.func), reads, writes, host };
-        lower::build(unit, i, &mut plans, &mut ctx.func, &mut fbctx, &callees, h, m.target_config())?;
+        if lower::build(unit, i, &mut plans, &mut ctx.func, &mut fbctx, &callees, h, m.target_config()).is_none() {
+            return rejected("lower");
+        }
         if !lower::check_memory(&ctx.func, false) || !lower::check_pointers(&ctx.func, &h, &plans[i].ptr_params, &plans[i].ptr_slots, &plans[i].exec_ptr_slots) {
-            return None;
+            return rejected("safety_check");
         }
         m.define_function(ids[i], &mut ctx).ok()?;
         bytes += ctx.compiled_code().map_or(0, |c| c.code_info().total_size as usize);
@@ -176,11 +223,14 @@ fn compile_in(jit: &mut Jit, unit: &NUnit) -> Option<abi::Compiled> {
     let nargs = plans[0].nargs(&unit.funcs[0]);
     lower::build_entry(&mut ctx.func, &mut fbctx, f0, nargs, m.target_config());
     if !lower::check_memory(&ctx.func, true) {
-        return None;
+        return rejected("entry_check");
     }
     m.define_function(entry, &mut ctx).ok()?;
+    bytes += ctx.compiled_code().map_or(0, |c| c.code_info().total_size as usize);
     m.finalize_definitions().ok()?;
     jit.bytes += bytes;
+    #[cfg(feature = "perf-diagnostics")]
+    native_tier::diagnostics::record_code_bytes(bytes);
     let inputs = std::mem::take(&mut plans[0].inputs);
     let homes = std::mem::take(&mut plans[0].homes);
     let exec_sites = std::mem::take(&mut plans[0].exec_sites);

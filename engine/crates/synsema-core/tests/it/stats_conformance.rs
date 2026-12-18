@@ -136,3 +136,26 @@ fn existing_aggregates_untouched_g1() {
     t("mean([1, 2, 3, 4]) == percentile([1, 2, 3, 4], 50)");
     shows("text(sum([1, 2, 3]))", "6");
 }
+
+#[test]
+fn f32_sum_max_keep_order_shape_and_nan() {
+    // A float32 accumulator would lose the middle 1.
+    let src = r#"
+let a be astype(array([[16777216, 1, -16777216], [4, 5, 6]]), "f32")
+print(to_list(sum(a, axis = -1)))
+print(to_list(max(a, 0)))
+print(sum(a))
+print(to_list(max(a, 1)))
+print(sum(astype(array([16777216, 1, -16777216]), "f32"), 0))
+print(is_nan(max(astype(array([1, nan, 2]), "f32"))))
+print(is_nan(sum(astype(array([nan, 1]), "f32"))))
+"#;
+    assert_eq!(out(src), ["[1.0, 15.0]", "[16777216.0, 5.0, 6.0]", "16.0", "[16777216.0, 6.0]", "1.0", "true", "true"]);
+}
+
+#[test]
+fn f32_reductions_keep_empty_and_axis_rules() {
+    shows(r#"sum(zeros([0], dtype = "f32"))"#, "0.0");
+    fails_with(r#"print(max(zeros([0], dtype = "f32"), 1))"#, "empty array");
+    fails_with(r#"print(sum(zeros([2, 3], dtype = "f32"), -3))"#, "out of range");
+}

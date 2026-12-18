@@ -338,6 +338,10 @@ pub fn pow(args: &[SynValue]) -> Result<SynValue, Control> {
 // =========================================================
 
 pub fn exp(args: &[SynValue]) -> Result<SynValue, Control> {
+    #[cfg(target_arch = "x86_64")]
+    if let [SynValue::Array(a)] = args {
+        return Ok(crate::arrays::map_exp(a));
+    }
     unary_poly(args, "exp", f64::exp, |z| z.exp())
 }
 pub fn ln(args: &[SynValue]) -> Result<SynValue, Control> {

@@ -376,13 +376,20 @@ fn batched_matmul<T: Real + synsema_core::matkernel::Elem>(a: &ArrayD<T>, b: &Ar
         {
             let chunk = pairs.len().div_ceil(t);
             std::thread::scope(|s| {
-                for (ps, os) in pairs.chunks(chunk).zip(out.chunks_mut(chunk * per)) {
-                    s.spawn(move || {
+                let mut chunks = pairs.chunks(chunk).zip(out.chunks_mut(chunk * per));
+                while let Some((ps, os)) = chunks.next() {
+                    let mut compute = move || {
                         for ((sa, sb), o) in ps.iter().zip(os.chunks_mut(per)) {
                             let c = synsema_core::arrays::matmul_2d(sa.view(), sb.view(), 1);
                             o.copy_from_slice(c.as_slice().expect("layout C"));
                         }
-                    });
+                    };
+                    // El último bloque usa el hilo actual, igual que matmul 2D.
+                    if chunks.len() == 0 {
+                        compute();
+                    } else {
+                        s.spawn(compute);
+                    }
                 }
             });
         }

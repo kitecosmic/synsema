@@ -1,5 +1,7 @@
 # Security: the Synsema guest for confidential platforms
 
+> **Vela only is paused.** The Vela verification instructions below apply to tags that shipped the guest. See [compatibility notes](packages/guests/vela/PAUSED.md). The generic TEE interfaces remain active.
+
 This document is for anyone who has to trust a Synsema program running inside a TEE — an app
 author, a user of a Vela application, an operator of an attested container — and for an
 external auditor engaged to review it. It says what a guest is made of, what an audit of a

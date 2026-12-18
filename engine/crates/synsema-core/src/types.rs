@@ -701,7 +701,13 @@ impl NdArray {
     pub fn numbers_f64(&self) -> std::borrow::Cow<'_, ArrayD<f64>> {
         match self {
             NdArray::F64(a) => std::borrow::Cow::Borrowed(a),
-            NdArray::F32(a) => std::borrow::Cow::Owned(a.mapv(|x| x as f64)),
+            NdArray::F32(a) => {
+                #[cfg(feature = "perf-diagnostics")]
+                let _region = crate::native_tier::diagnostics::WIDEN.enter();
+                #[cfg(feature = "perf-diagnostics")]
+                crate::native_tier::diagnostics::widen(a.len());
+                std::borrow::Cow::Owned(a.mapv(|x| x as f64))
+            }
             NdArray::Bool(a) => std::borrow::Cow::Owned(a.mapv(|b| if b { 1.0 } else { 0.0 })),
         }
     }

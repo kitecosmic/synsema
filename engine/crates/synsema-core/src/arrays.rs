@@ -736,6 +736,8 @@ fn scalar_op(l: f64, r: f64, op: &str) -> f64 {
 /// con arrays, y la suma de dos números no carga con su código.
 #[inline(never)]
 pub fn array_binop(left: &SynValue, right: &SynValue, op: &str) -> Option<Result<SynValue, Control>> {
+    #[cfg(feature = "perf-diagnostics")]
+    let _region = crate::native_tier::diagnostics::ARRAY_OP.enter();
     // Ronda 1 (N1): acá sólo el caso de siempre, `f64` con `f64` o con un número; lo demás (una
     // máscara, un `f32`, un error) va a `binop_general`, fuera de línea, para que esta función siga
     // entrando en `exec_binary` como antes de v0.6.56.
@@ -762,6 +764,49 @@ pub fn array_binop(left: &SynValue, right: &SynValue, op: &str) -> Option<Result
         _ => return None,
     };
     Some(res)
+}
+
+/// (a - b) / n con el mismo redondeo intermedio que dos binop_f32.
+/// Quedan en la ruta general las vistas, la promoción y el broadcasting.
+pub(crate) fn sub_div_f32(a: &SynValue, b: &SynValue, n: i64) -> Option<SynValue> {
+    let (SynValue::Array(a), SynValue::Array(b)) = (a, b) else { return None };
+    let (NdArray::F32(a), NdArray::F32(b)) = (&**a, &**b) else { return None };
+    if n <= 0 || a.shape() != b.shape() || !a.is_standard_layout() || !b.is_standard_layout() {
+        return None;
+    }
+    #[cfg(feature = "perf-diagnostics")]
+    let _region = crate::native_tier::diagnostics::FUSED_SUB_DIV.enter();
+    let divisor = (n as f64 as f32) as f64;
+    let result = ndarray::Zip::from(a).and(b).map_collect(|&x, &y| {
+        let difference = (x as f64 - y as f64) as f32;
+        (difference as f64 / divisor) as f32
+    });
+    Some(syn_array32(result))
+}
+
+/// Caso contiguo [filas, columnas] - [filas, 1] seguido de exp.
+pub(crate) fn sub_exp_f32(a: &SynValue, b: &SynValue) -> Option<SynValue> {
+    let (SynValue::Array(a), SynValue::Array(b)) = (a, b) else { return None };
+    let (NdArray::F32(a), NdArray::F32(b)) = (&**a, &**b) else { return None };
+    let &[rows, width] = a.shape() else { return None };
+    if width == 0 || b.shape() != [rows, 1] {
+        return None;
+    }
+    let (input, centers) = (a.as_slice()?, b.as_slice()?);
+    #[cfg(feature = "perf-diagnostics")]
+    let _region = crate::native_tier::diagnostics::FUSED_SUB_EXP.enter();
+    #[cfg(target_arch = "x86_64")]
+    if let Some(data) = crate::exp_f32::centered(input, centers, width) {
+        return Some(syn_array32(ArrayD::from_shape_vec(a.raw_dim(), data).ok()?));
+    }
+    let mut data = Vec::with_capacity(input.len());
+    for (row, &center) in input.chunks_exact(width).zip(centers) {
+        data.extend(row.iter().map(|&x| {
+            let difference = (x as f64 - center as f64) as f32;
+            (difference as f64).exp() as f32
+        }));
+    }
+    Some(syn_array32(ArrayD::from_shape_vec(a.raw_dim(), data).ok()?))
 }
 
 /// Dos arrays `f64` con broadcasting.
@@ -1057,8 +1102,31 @@ pub fn located(e: Control, loc: &crate::tokens::SourceLocation) -> Control {
 /// `f32` sale `f32` (cada elemento en `f64`, redondeado: F5); lo demás, `f64` (una máscara es 0/1, R2).
 #[inline(never)]
 pub fn map_f64(a: &NdArray, f: impl Fn(f64) -> f64) -> SynValue {
+    map_real::<false>(a, f)
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn map_exp(a: &NdArray) -> SynValue {
+    map_real::<true>(a, f64::exp)
+}
+
+// La selección estática elimina el despacho SIMD en las demás funciones.
+// Comprobar el tamaño antes de consultar el layout o las capacidades de la CPU.
+#[inline(always)]
+fn map_real<const EXP: bool>(a: &NdArray, f: impl Fn(f64) -> f64) -> SynValue {
+    #[cfg(feature = "perf-diagnostics")]
+    let _region = crate::native_tier::diagnostics::MAP.enter();
     match a {
-        NdArray::F32(x) => syn_array32(x.mapv(|v| f(v as f64) as f32)),
+        NdArray::F32(x) => {
+            #[cfg(target_arch = "x86_64")]
+            if EXP && x.len() >= crate::exp_f32::MIN_LEN {
+                if let Some(data) = x.as_slice().and_then(crate::exp_f32::vectorized) {
+                    return syn_array32(ArrayD::from_shape_vec(x.raw_dim(), data)
+                        .expect("exp preserves the input length"));
+                }
+            }
+            syn_array32(x.mapv(|v| f(v as f64) as f32))
+        }
         _ => syn_array(a.numbers_f64().mapv(f)),
     }
 }
@@ -1157,6 +1225,8 @@ fn max_all(a: &ArrayD<f64>) -> f64 {
 /// Reducción de un array (con eje opcional). `kind ∈ {sum,mean,min,max,product,var,std}`.
 /// La invoca `math.rs` cuando el primer arg es `Array` (las listas siguen su camino, G1).
 pub fn reduce(args: &[SynValue], kind: &str) -> Result<SynValue, Control> {
+    #[cfg(feature = "perf-diagnostics")]
+    let _region = crate::native_tier::diagnostics::REDUCE.enter();
     // v0.6.56 (F6): un `f32` se acumula en `f64` y se redondea una vez al final.
     let out = Num::of(nd_arg(args, 0, kind)?);
     let a = array_arg(args, 0, kind)?;
@@ -1265,6 +1335,8 @@ fn all_finite(m: &Mat<f64>) -> bool {
 
 /// `matmul(a, b)` — producto matricial 2D×2D. Dims internas no compatibles → error.
 pub fn matmul(args: &[SynValue]) -> Result<SynValue, Control> {
+    #[cfg(feature = "perf-diagnostics")]
+    let _region = crate::native_tier::diagnostics::MATMUL.enter();
     arity(args, 2, "matmul")?;
     let k = out_num("matmul", &[&args[0], &args[1]])?;
     if k == Num::F32 {
@@ -2466,6 +2538,60 @@ fn in_use() -> Control {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn centered_exp_matches_separate_operations() {
+        use super::*;
+        let make = |rows, cols, data| syn_array32(ArrayD::from_shape_vec(IxDyn(&[rows, cols]), data).unwrap());
+        for width in [1, 5, 32, 127, 512] {
+            let values = [0.0, -0.0, -103.5, -80.0, 80.0, 89.0, 1.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN];
+            let a = make(3, width, values.into_iter().cycle().take(3 * width).collect());
+            let b = make(3, 1, vec![0.125, -1.25, 2.0_f32.powi(-25)]);
+            let Some(Ok(tmp)) = array_binop(&a, &b, "-") else { panic!() };
+            let Ok(SynValue::Array(expected)) = crate::math::exp(&[tmp]) else { panic!() };
+            let Some(SynValue::Array(got)) = sub_exp_f32(&a, &b) else { panic!() };
+            let (NdArray::F32(x), NdArray::F32(y)) = (&*expected, &*got) else { panic!() };
+            assert_eq!(x.shape(), y.shape());
+            for (u, v) in x.iter().zip(y) {
+                assert!(u.to_bits() == v.to_bits() || (u.is_nan() && v.is_nan()));
+            }
+            assert!(sub_exp_f32(&a, &make(1, 1, vec![0.0])).is_none());
+        }
+    }
+
+    #[test]
+    fn centered_exp_respects_host_replacement() {
+        let mut interp = crate::interpreter::Interpreter::new();
+        interp.register_builtin("exp", 1, std::rc::Rc::new(|_, _, _| Ok(super::syn_int(42))));
+        let program = crate::parser::parse_source(
+            "let a be ones([2, 32], dtype = \"f32\")\nlet b be ones([2, 1], dtype = \"f32\")\neach i in range(0, 4)\n    print(exp(a - b))\n",
+            "<host-exp>",
+        ).unwrap();
+        assert!(interp.execute(&program).is_ok());
+        assert_eq!(interp.output, ["42", "42", "42", "42"]);
+    }
+
+    #[test]
+    fn sub_div_preserves_the_intermediate_f32_rounding() {
+        use super::*;
+        let input = |values: Vec<f32>| syn_array32(ndarray::Array1::from(values).into_dyn());
+        let a = input(vec![1.0, -0.0, f32::MAX, f32::MIN_POSITIVE, f32::INFINITY]);
+        let b = input(vec![2.0_f32.powi(-25), 0.0, -f32::MAX, f32::from_bits(1), 1.0]);
+        for n in [3, 256, 16_777_217] {
+            let Some(Ok(tmp)) = array_binop(&a, &b, "-") else { panic!("subtraction failed") };
+            let Some(Ok(expected)) = array_binop(&tmp, &syn_int(n), "/") else { panic!("division failed") };
+            let actual = sub_div_f32(&a, &b, n).unwrap();
+            let bits = |v: &SynValue| {
+                let SynValue::Array(x) = v else { panic!() };
+                let NdArray::F32(x) = &**x else { panic!() };
+                x.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            };
+            assert_eq!(bits(&actual), bits(&expected));
+        }
+        assert!(sub_div_f32(&a, &b, 0).is_none());
+        assert!(sub_div_f32(&a, &input(vec![1.0]), 2).is_none());
+        assert!(sub_div_f32(&a, &syn_int(1), 2).is_none());
+    }
+
     /// El único `unsafe` de este archivo (`get_mut_with_owners` en `set_index`) con los casos que lo
     /// cuidan: escritura en el lugar, un alias que tiene que copiarse, el alias tomado en el índice
     /// (`in_use`), una fila y la religadura en el índice; con y sin `--labels`. Pensado para Miri

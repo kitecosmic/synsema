@@ -25,7 +25,10 @@ use synsema_runtime::serve::{run_serve_program_with_overrides, ServeOverrides};
 // Windows: el allocator del sistema (HeapAlloc) cuesta 1,3–1,5× el de Linux en todo lo que pide
 // memoria; con mimalloc la diferencia baja a 1,03–1,09× (specs/compute-rendimiento.md F1.13). Sólo
 // este binario y sólo en Windows: en Linux no aporta, y wasm y las librerías no se tocan.
-#[cfg(windows)]
+#[cfg(feature = "perf-diagnostics")]
+mod perf_diagnostics;
+
+#[cfg(all(windows, not(feature = "perf-diagnostics")))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -642,8 +645,19 @@ fn jitless_requested(args: &[String]) -> bool {
 }
 
 fn main() -> ExitCode {
+    // Evita comprometer páginas grandes enteras por cada clase y trabajador.
+    #[cfg(windows)]
+    {
+        unsafe extern "C" {
+            fn synsema_configure_pages();
+        }
+        // SAFETY: sin argumentos ni punteros, al inicio antes de crear hilos.
+        unsafe { synsema_configure_pages() };
+    }
     // Antes del primer print: una salida sin lector nunca es un pánico (stdio.rs).
     stdio::install_broken_pipe_guard();
+    #[cfg(feature = "perf-diagnostics")]
+    let _report = perf_diagnostics::Report;
     // v0.6.52 (ronda 3, B1): heredado ignorado, `run` perdía el código de salida y un hijo aislado
     // se esperaba hasta el timeout.
     synsema_isolate::default_sigchld();

@@ -110,6 +110,7 @@ pub(crate) struct Writes {
     pub path_set: ir::FuncRef,
     /// `(ctx, raíz, primer argumento, tag, bits, ptr) -> 0/1`: `AppendInPlace`.
     pub append: ir::FuncRef,
+    pub append_owned: Option<ir::FuncRef>,
 }
 
 
@@ -118,6 +119,8 @@ pub(crate) struct Writes {
 pub(crate) struct Reads {
     /// `(ctx, obj, idx_tag, idx_bits, idx_ptr, site) -> tag`: `x[i]`.
     pub index: ir::FuncRef,
+    /// `(ctx, obj, idx_bits) -> tag` para un índice entero probado.
+    pub index_int: Option<ir::FuncRef>,
     /// `(ctx, obj, site) -> tag`: `m.k`.
     pub prop: ir::FuncRef,
     /// `(ctx, obj) -> cuerpo`: la lista de un `each` (0 si no es una lista; el largo en `out_bits`).
@@ -155,14 +158,14 @@ impl Helpers {
                 return Some((&[1, 4], true));
             } else if f == w.path_set {
                 return Some((&[1, 4, 8], false));
-            } else if f == w.append {
+            } else if f == w.append || Some(f) == w.append_owned {
                 return Some((&[1, 2, 5], false));
             }
         }
         let r = self.reads?;
         if f == r.index {
             Some((&[1, 4], false))
-        } else if f == r.prop || f == r.truthy || f == r.length {
+        } else if Some(f) == r.index_int || f == r.prop || f == r.truthy || f == r.length {
             Some((&[1], false))
         } else if f == r.list_body {
             Some((&[1], true))
@@ -187,6 +190,13 @@ pub(crate) fn has_boxed(unit: &NUnit, i: usize, plan: &Plan) -> bool {
         || unit.funcs[i].globals.iter().any(|s| boxed_seen(*s))
         // F4.8d2: lo que devuelve una llamada ajena puede tener caja.
         || has_foreign(unit, i)
+}
+
+pub(crate) fn has_int_index(unit: &NUnit, i: usize, plan: &Plan) -> bool {
+    let f = Func::new(&unit.funcs[i], unit);
+    f.f.code.iter().zip(&plan.state).any(|(ins, st)| {
+        matches!((ins, st), (NIns::GetIndex { idx: Some(o), .. }, Some(st)) if f.opnd_kind(st, *o) == Kind::Int)
+    })
 }
 
 /// F4.8d: si la función es un bucle que escribe (un `set` con camino, `append` en el lugar): entonces
@@ -1556,7 +1566,10 @@ pub(crate) fn plan(unit: &NUnit) -> Option<Vec<Plan>> {
     for _ in 0..16 {
         let mut out = Vec::with_capacity(funcs.len());
         for (f, p) in funcs.iter().zip(&params) {
-            out.push(f.kinds(&rets, p).ok()?);
+            let Ok(kinds) = f.kinds(&rets, p) else {
+                return crate::rejected("plan.kinds");
+            };
+            out.push(kinds);
         }
         let new_rets: Vec<Kind> = out.iter().map(|(_, _, r, _)| *r).collect();
         let mut new_params = params.clone();
@@ -1596,6 +1609,8 @@ pub(crate) fn plan(unit: &NUnit) -> Option<Vec<Plan>> {
         // lo corre sale (salvo que corra cero veces).
         let inner_dead = (0..code.len()).any(|pc| jumps_back(pc).is_some_and(|t| t != o.head && t > o.head) && !completes(pc));
         if !back || inner_dead {
+            #[cfg(feature = "perf-diagnostics")]
+            synsema_core::native_tier::diagnostics::backend_stage(if !back { "plan.no_backedge" } else { "plan.inner_dead" });
             return None;
         }
     }
@@ -2488,12 +2503,20 @@ pub(crate) fn build(
                 // texto) en `abi`; lo que no hace (fuera de rango, otra cosa) sale antes.
                 let ex = exit_before!(pc);
                 let q = vs.ptr(&mut b, &st, obj);
-                let (it, ib, ip) = match idx {
-                    Some(o) => (vs.tag(&mut b, &st, o), vs.bits(&mut b, o), vs.ptr(&mut b, &st, o)),
-                    None => (b.ins().iconst(I64, TAG_NOTHING), b.ins().iconst(I64, 0), b.ins().iconst(I64, 0)),
+                let call = match idx {
+                    Some(o) if f.opnd_kind(&st, o) == Kind::Int => {
+                        let ib = vs.bits(&mut b, o);
+                        b.ins().call(h.reads?.index_int?, &[ctx, q, ib])
+                    }
+                    _ => {
+                        let sv = b.ins().iconst(I64, i64::from(site));
+                        let (it, ib, ip) = match idx {
+                            Some(o) => (vs.tag(&mut b, &st, o), vs.bits(&mut b, o), vs.ptr(&mut b, &st, o)),
+                            None => (b.ins().iconst(I64, TAG_NOTHING), b.ins().iconst(I64, 0), b.ins().iconst(I64, 0)),
+                        };
+                        b.ins().call(h.reads?.index, &[ctx, q, it, ib, ip, sv])
+                    }
                 };
-                let sv = b.ins().iconst(I64, i64::from(site));
-                let call = b.ins().call(h.reads?.index, &[ctx, q, it, ib, ip, sv]);
                 let tag = b.inst_results(call)[0];
                 let miss = b.ins().icmp_imm_s(IntCC::Equal, tag, TAG_MISS);
                 exit_if(&mut b, miss, ex);
@@ -2588,6 +2611,17 @@ pub(crate) fn build(
             NIns::Drop { r } => {
                 if r != DISCARD {
                     vs.put_nothing(&mut b, r as usize);
+                }
+            }
+            NIns::IntArith { dst, op: NArith::Mod, a, b: NOpnd::Const(NConst::Int(d)) } if d > 0 && (d as u64).is_power_of_two() => {
+                // Con módulo de piso, los bits bajos dan el resto incluso para
+                // dividendos negativos. Sólo queda la guarda del dividendo.
+                let ex = if f.opnd_kind(&st, a) == Kind::Int { None } else { Some(exit_before!(pc)) };
+                let x = int_opnd(&mut b, &vs, &st, a, ex);
+                if dst != DISCARD {
+                    let mask = b.ins().iconst(I64, d - 1);
+                    let r = b.ins().band(x, mask);
+                    vs.put_int(&mut b, dst as usize, r);
                 }
             }
             NIns::IntArith { dst, op, a, b: rb } => {
@@ -3071,6 +3105,24 @@ pub(crate) fn build(
                 let mx = ctx_fixed(&mut b, ctx, OFF_MAX_DEPTH);
                 let over = b.ins().icmp(IntCC::UnsignedGreaterThan, d1, mx);
                 exit_if(&mut b, over, ex);
+                // Una task sin argumentos que sólo devuelve un literal no necesita
+                // otro frame nativo. Si hay cancelación, la VM retoma la llamada
+                // antes de cobrar sus pasos o modificar la ventana del llamador.
+                if na == 0 {
+                    let callee = &unit.funcs[target as usize];
+                    if let [NIns::StepsCancel(w), NIns::Give { src: NOpnd::Const(value) }, ..] = callee.code.as_slice() {
+                        emit_cancel(&mut b, ctx, ex);
+                        emit_steps(&mut b, ctx, *w);
+                        vs.put_nothing(&mut b, freg as usize);
+                        for v in f.call_window(target as usize, args, na) {
+                            vs.put_nothing(&mut b, v);
+                        }
+                        if dst != DISCARD {
+                            vs.copy(&mut b, &st, NOpnd::Const(*value), dst as usize);
+                        }
+                        continue;
+                    }
+                }
                 // F4.8a: la profundidad de adentro como parámetro.
                 let mut argv = vec![ctx, d1];
                 for k in 0..na as usize {
@@ -3275,7 +3327,15 @@ pub(crate) fn build(
                 let rp = vs.ptr(&mut b, &st, root);
                 let ap = vs.ptr(&mut b, &st, a0);
                 let (it, ib, ip) = vs.value_parts(&mut b, &st, NOpnd::Copy(args + 1));
-                let r = b.ins().call(h.writes?.append, &[ctx, rp, ap, it, ib, ip]);
+                // Una llamada ajena al evaluar el elemento puede haber materializado
+                // el primer argumento en su registro. Sólo ese temporal es consumible.
+                let owned = h.host.is_some() && plan.prov[pc].as_ref().is_some_and(|p| p[args as usize] == Some(args as usize));
+                let r = if owned {
+                    let tmp = b.ins().iconst(I64, place_code(Place::Reg(args)));
+                    b.ins().call(h.writes?.append_owned?, &[ctx, rp, ap, it, ib, ip, tmp])
+                } else {
+                    b.ins().call(h.writes?.append, &[ctx, rp, ap, it, ib, ip])
+                };
                 let r = b.inst_results(r)[0];
                 let bad = b.ins().icmp_imm_s(IntCC::Equal, r, 0);
                 exit_if(&mut b, bad, ex);

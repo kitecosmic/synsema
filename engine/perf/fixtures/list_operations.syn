@@ -1,0 +1,18 @@
+intent: "Measure list operations on homogeneous inputs"
+
+task bench(xs)
+    let start be now()
+    let backwards be reverse(xs)
+    let extended be insert(backwards, 1, xs[0])
+    let doubled be xs + backwards
+    let flat be flatten([xs, extended])
+    let built be now()
+    let pos be index_of(xs, xs[0])
+    let found be xs[0] in xs
+    let ordered be sort(backwards)
+    let finished be now()
+    let result be [backwards, extended, doubled, flat, ordered, pos, found]
+    give {"build": built - start, "search_sort": finished - built, "hash": text(sha256(json_encode(result)))}
+
+let n be int(get(args(), 0, "1024"))
+print(json_encode(bench(range(0, n))))

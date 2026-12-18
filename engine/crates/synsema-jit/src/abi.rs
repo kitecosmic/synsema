@@ -52,7 +52,7 @@ pub(crate) struct Ctx {
     /// F4.7b: lo que deja una lectura además de la etiqueta que devuelve: sus bits y su puntero.
     out_bits: i64,
     out_ptr: u64,
-    sink: *mut Vec<Raw>,
+    sink: *mut ExitFrames,
     /// F4.7b: los sitios de la unidad (sus cachés).
     sites: *const SiteIc,
     nsites: usize,
@@ -62,6 +62,9 @@ pub(crate) struct Ctx {
     host: Option<*mut (dyn NativeHost + 'static)>,
     exec_sites: *const ExecSite,
     nexec: usize,
+    // Cada entrada tiene su propio contexto, incluso al reentrar desde el host.
+    // Se conserva la capacidad entre llamadas, nunca los valores de la anterior.
+    host_values: Vec<Option<SynValue>>,
 }
 
 pub(crate) const OFF_STEPS: i32 = offset_of!(Ctx, steps) as i32;
@@ -80,13 +83,17 @@ pub(crate) struct Raw {
     ptrs: Vec<i64>,
 }
 
+// Un bucle suele devolver un solo frame. Las llamadas anidadas conservan
+// la misma pila de salidas, con crecimiento dinámico a partir del segundo.
+type ExitFrames = smallvec::SmallVec<[Raw; 1]>;
+
 /// La llama el código generado al salir a la VM: `vals` apunta a `n` palabras que guardó en su pila
 /// (las de los valores del punto `point` de la función `func`, en orden: ver `lower::words`) y
 /// `ptrs` a sus `np` punteros (`lower::ptr_words`).
 pub(crate) extern "C" fn synsema_jit_deopt(ctx: *mut Ctx, func: i64, point: i64, vals: *const i64, n: i64, ptrs: *const i64, np: i64) {
     // SAFETY: `ctx` es el `Ctx` que `Compiled::call` armó en su pila y pasó a la entrada; el código
     // generado lo pasa sin cambios a sus llamados y a esta función, y la llamada nativa termina antes
-    // de que `call` vuelva. `sink` apunta al `Vec` local de `call`, vivo y sin otros préstamos
+    // de que `call` vuelva. `sink` apunta al búfer local de `call`, vivo y sin otros préstamos
     // mientras corre el código nativo. `vals` apunta a una ranura de pila del que llama de
     // `8 * max(n, 1)` bytes con `n` palabras escritas, y `ptrs` (si `np > 0`) a otra de `8 * np`
     // bytes con `np` punteros (lo emite `lower::build` con los mismos números).
@@ -136,9 +143,22 @@ pub(crate) extern "C" fn synsema_jit_index(ctx: *mut Ctx, obj: *const SynValue, 
         // SAFETY: `obj` e `idx` son nulos o direcciones de valores vivos que no cambian durante la
         // llamada nativa (ver el comienzo del módulo; `check_pointers` verifica su procedencia).
         let (obj, idx) = unsafe { (obj.as_ref(), idx.as_ref()) };
-        match (obj, c.site(site)) {
-            (Some(o), Some(s)) => s.index(o, tag, bits, idx),
-            _ => NPeek::MISS,
+        match obj {
+            Some(o) => SiteIc::index(o, tag, bits, idx, || c.site(site)),
+            None => NPeek::MISS,
+        }
+    })
+}
+
+/// Los sitios con clave de texto constante llevan idx=None en la IR. Con
+/// índice entero sólo la lista admite esta lectura rápida. Un mapa vuelve
+/// a la VM igual que en SiteIc::index con clave y puntero ausentes.
+pub(crate) extern "C" fn synsema_jit_index_int(ctx: *mut Ctx, obj: *const SynValue, bits: i64) -> i64 {
+    read(ctx, |_| {
+        // SAFETY: como en synsema_jit_index, check_pointers valida obj.
+        match unsafe { obj.as_ref() } {
+            Some(o) => SiteIc::index(o, TAG_INT, bits, None, || None),
+            None => NPeek::MISS,
         }
     })
 }
@@ -228,8 +248,7 @@ pub(crate) extern "C" fn synsema_jit_get(ctx: *mut Ctx, obj: *const SynValue, ta
             // v0.6.63: una clave entera es su texto decimal; el texto se arma en este búfer (la pila),
             // sin reservar memoria.
             Some(o) => {
-                let mut buf = [0u8; 20];
-                native_tier::get_item(o, tag, bits, idx, &mut buf)
+                native_tier::get_item(o, tag, bits, idx)
             }
             None => NPeek::MISS,
         }
@@ -307,8 +326,7 @@ pub(crate) extern "C" fn synsema_jit_path_step(ctx: *mut Ctx, parent: *const Syn
         match (parent, c.site(site)) {
             // v0.6.63: una clave entera es su texto decimal; el texto se arma en este búfer (la pila).
             (Some(p), Some(s)) => {
-                let mut buf = [0u8; 20];
-                native_tier::path_step(p, tag, bits, idx, s, &mut buf).map_or(0, |x| x as usize as i64)
+                native_tier::path_step(p, tag, bits, idx, s).map_or(0, |x| x as usize as i64)
             }
             _ => 0,
         }
@@ -336,8 +354,7 @@ pub(crate) extern "C" fn synsema_jit_path_set(
         match (parent, c.site(site)) {
             // v0.6.63: una clave entera es su texto decimal; el texto se arma en este búfer (la pila).
             (Some(p), Some(s)) => {
-                let mut buf = [0u8; 20];
-                i64::from(native_tier::path_set(p, tag, bits, idx, s, v, &mut buf))
+                i64::from(native_tier::path_set(p, tag, bits, idx, s, v))
             }
             _ => 0,
         }
@@ -347,20 +364,35 @@ pub(crate) extern "C" fn synsema_jit_path_set(
 /// F4.8d: `AppendInPlace`: si `arg0` es la lista de la raíz (el lugar de la variable), agrega el
 /// elemento en ella; 1 si lo hizo.
 pub(crate) extern "C" fn synsema_jit_append(ctx: *mut Ctx, root: *mut SynValue, arg0: *const SynValue, tag: i64, bits: i64, ptr: *const SynValue) -> i64 {
-    write(ctx, || {
-        // SAFETY: `root` es el lugar de la variable en la VM (ver `synsema_jit_path_root`); `arg0` y
-        // `ptr`, nulos o valores vivos. Primero, con referencias compartidas: el elemento se clona y se
-        // compara la lista; después, sin ninguna otra viva, la raíz por `&mut`.
-        let (item, same) = unsafe {
-            let Some(item) = native_tier::nvalue(tag, bits, ptr.as_ref()) else { return 0 };
-            let same = std::ptr::eq(arg0, root.cast_const()) || arg0.as_ref().is_some_and(|a| native_tier::same_list(a, &*root));
-            (item, same)
-        };
-        if !same {
-            return 0;
-        }
-        i64::from(native_tier::append_push(unsafe { &mut *root }, item))
-    })
+    write(ctx, || append_impl(ctx, root, arg0, tag, bits, ptr, None))
+}
+
+pub(crate) extern "C" fn synsema_jit_append_owned(ctx: *mut Ctx, root: *mut SynValue, arg0: *const SynValue, tag: i64, bits: i64, ptr: *const SynValue, tmp: i64) -> i64 {
+    guarded(ctx, 0, || append_impl(ctx, root, arg0, tag, bits, ptr, Some(tmp)))
+}
+
+// La procedencia se conoce al compilar. En la ruta prestada se elimina el acceso al host.
+#[inline(always)]
+fn append_impl(ctx: *mut Ctx, root: *mut SynValue, arg0: *const SynValue, tag: i64, bits: i64, ptr: *const SynValue, tmp: Option<i64>) -> i64 {
+    // SAFETY: `root` es el lugar de la variable en la VM (ver `synsema_jit_path_root`); `arg0` y
+    // `ptr`, nulos o valores vivos. Primero, con referencias compartidas: el elemento se clona y se
+    // compara la lista; después, sin ninguna otra viva, la raíz por `&mut`.
+    let (item, same) = unsafe {
+        let Some(item) = native_tier::nvalue(tag, bits, ptr.as_ref()) else { return 0 };
+        let same = std::ptr::eq(arg0, root.cast_const()) || arg0.as_ref().is_some_and(|a| native_tier::same_list(a, &*root));
+        (item, same)
+    };
+    if !same {
+        return 0;
+    }
+    if let Some(tmp) = tmp.filter(|_| !std::ptr::eq(arg0, root.cast_const())) {
+        // SAFETY: como en synsema_jit_host_home. El elemento ya tiene dueño,
+        // la identidad fue comprobada y home sólo reemplaza el registro temporal.
+        let Some(host) = (unsafe { (*ctx).host }) else { return 0 };
+        let Some(p @ Place::Reg(_)) = place_of(tmp) else { return 0 };
+        unsafe { &mut *host }.home(p, SynValue::Nothing);
+    }
+    i64::from(native_tier::append_push(unsafe { &mut *root }, item))
 }
 
 /// Como `write`, con el valor de un fallo aparte (un pánico da `fail`).
@@ -405,7 +437,9 @@ pub(crate) extern "C" fn synsema_jit_exec(ctx: *mut Ctx, site: i64, tags: *mut i
         let sites = unsafe { std::slice::from_raw_parts(c.exec_sites, c.nexec) };
         let Some(site) = usize::try_from(site).ok().and_then(|k| sites.get(k)) else { return 2 };
         let (na, ng) = (site.nargs as usize, site.globals as usize);
-        let mut vals: Vec<Option<SynValue>> = Vec::with_capacity(na + ng);
+        let vals = &mut c.host_values;
+        vals.clear();
+        vals.reserve(na + ng);
         for k in 0..na + ng {
             let (t, x, p) = unsafe { (*tags.add(k), *bits.add(k), (*ptrs.add(k)) as usize as *const SynValue) };
             let keep = t == TAG_KEEP || t == TAG_HOLE || (k >= na && t >= TAG_LIST && p.is_null());
@@ -413,7 +447,7 @@ pub(crate) extern "C" fn synsema_jit_exec(ctx: *mut Ctx, site: i64, tags: *mut i
         }
         let host = unsafe { &mut *host };
         let out = host.exec(site.pc, &vals[..na], &vals[na..], &mut c.steps);
-        drop(vals);
+        vals.clear();
         if out == HostOut::Fail {
             return 2;
         }
@@ -512,7 +546,7 @@ fn nval(k: Kind, w: &[i64], p: Option<i64>) -> NVal {
 impl NativeCode for Compiled {
     fn call(&self, cx: &mut NativeCx<'_>, args: &[i64]) -> NOutcome {
         assert_eq!(args.len(), self.nparams, "aridad de la entrada nativa");
-        let mut sink: Vec<Raw> = Vec::new();
+        let mut sink = ExitFrames::new();
         let mut panic: Option<Box<dyn Any + Send>> = None;
         let mut ctx = Ctx {
             steps: *cx.steps,
@@ -533,6 +567,7 @@ impl NativeCode for Compiled {
             host: cx.host.as_deref_mut().map(|h| unsafe { std::mem::transmute::<*mut (dyn NativeHost + '_), *mut (dyn NativeHost + 'static)>(h) }),
             exec_sites: self.exec_sites.as_ptr(),
             nexec: self.exec_sites.len(),
+            host_values: Vec::new(),
         };
         // SAFETY: `entry` es la dirección de una función que compiló este crate con la firma
         // `(i64, i64) -> i64` en la convención por defecto de la plataforma (la de `extern "C"`),
@@ -573,7 +608,7 @@ impl NativeCode for Compiled {
         if !self.inputs.is_empty() || !self.homes.is_empty() {
             return None;
         }
-        let mut sink: Box<Vec<Raw>> = Box::default();
+        let mut sink: Box<ExitFrames> = Box::default();
         let mut panic: Box<Option<Box<dyn Any + Send>>> = Box::default();
         let ctx = Ctx {
             steps: 0,
@@ -590,6 +625,7 @@ impl NativeCode for Compiled {
             host: None,
             exec_sites: self.exec_sites.as_ptr(),
             nexec: self.exec_sites.len(),
+            host_values: Vec::new(),
         };
         Some(Box::new(Session { code: self, ctx, sink, panic, _cancel: cancel }))
     }
@@ -600,7 +636,7 @@ impl NativeCode for Compiled {
 struct Session<'a> {
     code: &'a Compiled,
     ctx: Ctx,
-    sink: Box<Vec<Raw>>,
+    sink: Box<ExitFrames>,
     panic: Box<Option<Box<dyn Any + Send>>>,
     /// El flag de cancelación al que apunta `ctx` (prestado mientras vive la sesión).
     _cancel: &'a AtomicBool,
@@ -634,7 +670,7 @@ impl NativeSession for Session<'_> {
 
 impl Compiled {
     /// Las salidas que dejó el código, como frames de la VM (del de más afuera al de más adentro).
-    fn frames(&self, sink: Vec<Raw>) -> Vec<NFrame> {
+    fn frames(&self, sink: ExitFrames) -> Vec<NFrame> {
         sink
             .into_iter()
             .rev()

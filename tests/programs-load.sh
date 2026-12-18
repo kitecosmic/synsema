@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Every versioned program still loads, and every self-testing one is green.
+# Every active program (Vela is checked manually) still loads, and every self-testing one is green.
 #
 # The `programs-load` job of ci.yml runs exactly this script; run it locally before a PR with the
 # binary you just built (it is the gate that caught tests/wasm_sandbox.probe.syn in v0.6.51 only in
@@ -39,7 +39,7 @@ fail=0
 if [ $# -gt 0 ]; then
   ALL=("$@")
 else
-  mapfile -t ALL < <(git ls-files '*.syn' '*.fsyn' | sort)
+  mapfile -t ALL < <(git ls-files '*.syn' '*.fsyn' ':(exclude)packages/guests/vela/**' | sort)
 fi
 echo "programs under gate: ${#ALL[@]}"
 echo "== parse: synsema check (.syn only; check does not read the flat dialect)"
