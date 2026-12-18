@@ -10,6 +10,11 @@ Each says what changed, why, and what to write instead.
 
 Versions follow the release tags (`v0.6.24`, `v0.6.25`, …). Dates are the release date.
 
+## v0.6.80
+
+- Updated the engine lockfile to address five RustSec findings and refresh yanked dependencies.
+- [Engine validation](engine/perf/RESULTS-v0.6.80.md) covers training, BPE, matrix workloads, HTTP concurrency and memory against previous development builds.
+
 ## v0.6.79
 
 - Matrix products and batches use the calling thread for the last block. Windows avoids small two-way splits and favors concurrent requests for medium products on hosts with bitwise guarantees. Explicit thread budgets remain in effect.
