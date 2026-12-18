@@ -1,5 +1,18 @@
 # v0.6.79 · Paralelismo adaptativo
 
+## Cierre de desarrollo · c539c8a
+
+El [perf guard](https://github.com/kitecosmic/synsema/actions/runs/50189614434)
+pasó. El [registro](history/0.6.79.json) reproduce los 123 totales exactos.
+Se recalcularon los 123 deltas contra .78, sin cambios de entorno ni
+variaciones mayores al 0,3 %. Máximo aumento 0,053884 % en j_map_set|jit.
+Frente al ancla hubo 113 reducciones mayores al 0,3 % y ningún aumento
+sobre ese margen. Máximo aumento 0,134970 % en s_text_join|ref.
+
+Al registrar el guard seguían en curso test y macos-desktop. Verificar
+su desenlace en .80. La auditoría falló y queda para el cierre conjunto
+con la revisión de MySQL.
+
 ## Decisión y límites
 
 Base d4f20ea, Windows GNU release opt-level 1, LTO desactivado, 12 hilos
