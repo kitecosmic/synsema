@@ -2273,6 +2273,8 @@ impl PoolShared {
                 synsema_core::stack::enter_thread(SERVE_STACK_SIZE);
                 synsema_core::waiting::set_thread_hook(Some(pool_wait_hook));
                 EXTRA_POOL_THREAD.with(|c| c.set(extra));
+                #[cfg(windows)]
+                let can_split = shared.fixed > 1 && synsema_core::matkernel::process_thread_cap() > 1;
                 THREAD_POOL.with(|p| *p.borrow_mut() = Some(shared.clone()));
                 let mut first = extra;
                 loop {
@@ -2312,13 +2314,19 @@ impl PoolShared {
                         st.permits -= 1;
                         #[cfg(windows)]
                         {
-                            busy = shared.fixed > 1 && st.permits < shared.fixed as isize - 1;
+                            busy = can_split && st.permits < shared.fixed as isize - 1;
                         }
                     }
                     // Un panic del handler NO debe matar al worker: se traga acá; los
                     // canales del job se dropean y el lado async responde 500. Seguimos.
                     #[cfg(windows)]
-                    let job = move || synsema_core::matkernel::with_server_load(busy, job);
+                    let job = move || {
+                        if busy {
+                            synsema_core::matkernel::with_server_load(true, job);
+                        } else {
+                            job();
+                        }
+                    };
                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
                     {
                         let mut st = shared.lock();
